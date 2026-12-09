@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 CC=(xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 -dynamiclib -O2 -fobjc-arc)
-FW=(-framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics -framework Security)
+FW=(-framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics -framework Security -framework AVFoundation -framework CoreLocation)
 mkdir -p out vendor
 # pinned, reviewed upstream commits: these end up inside injected dylibs
 fetch() { [ -d "vendor/$1" ] || { git init -q "vendor/$1" && git -C "vendor/$1" fetch -q --depth 1 "$2" "$3" && git -C "vendor/$1" checkout -q FETCH_HEAD; }

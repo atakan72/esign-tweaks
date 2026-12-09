@@ -6,5 +6,10 @@
  {"id": "fastanim", "name": "Schnellere Animationen", "description": "Alle Animationen laufen doppelt so schnell."},
  {"id": "bigfont", "name": "Größere Schrift", "description": "Systemschrift 15 % größer, auch ohne Einstellung in der App."},
  {"id": "trackerblock", "name": "Tracker-Blocker", "description": "Sperrt bekannte Werbe- und Tracking-Server in der App."},
- {"id": "netlog", "name": "Netzwerk-Log", "description": "Zeigt auf der Signierseite, mit welchen Servern die App spricht."}
+ {"id": "netlog", "name": "Netzwerk-Log", "description": "Zeigt auf der Signierseite, mit welchen Servern die App spricht."},
+ {"id": "copyall", "name": "Text überall kopieren", "description": "Eine Sekunde auf einen Text drücken: er landet in der Zwischenablage."},
+ {"id": "rotate", "name": "Alle Ausrichtungen", "description": "Jeder Bildschirm dreht sich mit, auch wenn die App nur Hochformat erlaubt."},
+ {"id": "fakeloc", "name": "Standort vortäuschen", "description": "Die App sieht immer den Ort, den du beim Hinzufügen angibst.", "param": "Ort als Breite,Länge (z. B. 48.137,11.575)"},
+ {"id": "touches", "name": "Berührungen zeigen", "description": "Ein Kreis unter jedem Finger, gut für Bildschirmaufnahmen."},
+ {"id": "videospeed", "name": "Video-Tempo", "description": "Mit drei Fingern doppelt tippen: 1x, 1,25x, 1,5x, 2x, 0,75x."}
 ]

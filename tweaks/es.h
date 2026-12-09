@@ -9,6 +9,22 @@ static inline IMP es_hook(Class c, SEL s, IMP repl, BOOL meta) {
     return m ? method_setImplementation(m, repl) : NULL;
 }
 
+// Short message at the bottom of a window that fades out by itself.
+static inline void es_toast(UIWindow *w, NSString *text) {
+    UILabel *l = [UILabel new];
+    l.text = [NSString stringWithFormat:@"  %@  ", text];
+    l.textColor = UIColor.whiteColor;
+    l.backgroundColor = [UIColor colorWithWhite:0 alpha:0.75];
+    l.font = [UIFont boldSystemFontOfSize:15];
+    l.layer.cornerRadius = 14;
+    l.clipsToBounds = YES;
+    [l sizeToFit];
+    l.frame = CGRectMake((w.bounds.size.width - l.frame.size.width) / 2, w.bounds.size.height - 120, l.frame.size.width, 32);
+    l.userInteractionEnabled = NO;
+    [w addSubview:l];
+    [UIView animateWithDuration:0.4 delay:1.4 options:0 animations:^{ l.alpha = 0; } completion:^(BOOL d) { [l removeFromSuperview]; }];
+}
+
 // Run a block on every window that becomes visible (covers scene-based and classic apps).
 static inline void es_each_window(void (^fn)(UIWindow *w)) {
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
