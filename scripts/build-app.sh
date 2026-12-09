@@ -1,11 +1,13 @@
 #!/bin/bash
-# build-app.sh <slug> <git-url> <project-or-workspace> <scheme>: unsigned Release build -> out/<slug>.ipa + out/<slug>.json
+# build-app.sh <slug> <git-url> <sha> <project-or-workspace> <scheme>: unsigned Release build -> out/<slug>.ipa + .json
 set -euo pipefail
-slug=$1 url=$2 proj=$3 scheme=$4
+slug=$1 url=$2 sha=$3 proj=$4 scheme=$5
 root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$root/out" "$root/build"
-git clone --depth 1 --recurse-submodules "$url" "$root/build/$slug"
+git init -q "$root/build/$slug"
 cd "$root/build/$slug"
+git fetch -q --depth 1 "$url" "$sha" && git checkout -q FETCH_HEAD
+git submodule update -q --init --recursive --depth 1
 kind=-project; [[ "$proj" == *.xcworkspace ]] && kind=-workspace
 xcodebuild $kind "$proj" -scheme "$scheme" -configuration Release -sdk iphoneos -destination generic/platform=iOS \
   -derivedDataPath "$root/build/dd-$slug" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \

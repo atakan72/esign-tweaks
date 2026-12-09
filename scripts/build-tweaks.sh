@@ -6,8 +6,11 @@ SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 CC=(xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 -dynamiclib -O2 -fobjc-arc)
 FW=(-framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics -framework Security)
 mkdir -p out vendor
-[ -d vendor/fishhook ] || git clone --depth 1 https://github.com/facebook/fishhook vendor/fishhook
-[ -d vendor/FLEX ] || git clone --depth 1 https://github.com/FLEXTool/FLEX vendor/FLEX
+# pinned, reviewed upstream commits: these end up inside injected dylibs
+fetch() { [ -d "vendor/$1" ] || { git init -q "vendor/$1" && git -C "vendor/$1" fetch -q --depth 1 "$2" "$3" && git -C "vendor/$1" checkout -q FETCH_HEAD; }
+          [ "$(git -C "vendor/$1" rev-parse HEAD)" = "$3" ] || { echo "vendor/$1 not at $3"; exit 1; }; }
+fetch fishhook https://github.com/facebook/fishhook aadc161ac3b80db07a9908851839a17ba63a9eb1
+fetch FLEX https://github.com/FLEXTool/FLEX dac6130e0c7aca0bbf7ff8c0b57ba284776bfdff
 
 for dir in tweaks/*/; do
   id=$(basename "$dir")
@@ -15,7 +18,7 @@ for dir in tweaks/*/; do
   extra=()
   [ "$id" = sideloadfix ] && extra=(-Ivendor/fishhook vendor/fishhook/fishhook.c)
   echo "== $id"
-  "${CC[@]}" "${FW[@]}" -install_name "@executable_path/$id.dylib" -o "out/$id.dylib" "$dir/Tweak.m" "${extra[@]}"
+  "${CC[@]}" "${FW[@]}" -install_name "@executable_path/$id.dylib" -o "out/$id.dylib" "$dir/Tweak.m" ${extra[@]+"${extra[@]}"}  # bash 3.2: empty array + set -u
 done
 
 echo "== flex"
