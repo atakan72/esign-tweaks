@@ -8,6 +8,17 @@ struct SignierenWidgets: WidgetBundle {
     var body: some Widget {
         StatusWidget()
         JobLiveActivity()
+        if #available(iOS 18, *) { ResignControl() }
+    }
+}
+
+@available(iOS 18, *)
+struct ResignControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "resign") {
+            ControlWidgetButton(action: ResignAllIntent()) { Label("Alles neu signieren", systemImage: "signature") }
+        }
+        .displayName("Alles neu signieren")
     }
 }
 
@@ -57,6 +68,10 @@ struct StatusView: View {
                     Spacer()
                     Text("\(i.apps) Apps · \(i.updates) Updates").font(.caption2)
                     if let r = i.running.first { Text("läuft: \(r)").font(.caption2).foregroundStyle(.green).lineLimit(1) }
+                    HStack(spacing: 6) {
+                        Button(intent: CheckUpdatesIntent()) { Image(systemName: "arrow.triangle.2.circlepath") }
+                        Button(intent: ResignAllIntent()) { Image(systemName: "signature") }
+                    }.font(.caption).tint(.white.opacity(0.25))
                 }
                 if family == .systemMedium, let w = i.weather {
                     Spacer()
