@@ -103,7 +103,7 @@ struct ContentView: View {
                 }
                 Text("Safari: Einstellungen › Apps › Safari › Erweiterungen › Tracker-Blocker / Dunkelmodus einschalten.")
                     .font(.footnote).foregroundStyle(.secondary)
-                Link(" Weather", destination: URL(string: "https://weatherkit.apple.com/legal-attribution.html")!)
+                Link("Apple Weather", destination: URL(string: "https://weatherkit.apple.com/legal-attribution.html")!)
                     .font(.footnote).foregroundStyle(.secondary)
             }.padding()
         }

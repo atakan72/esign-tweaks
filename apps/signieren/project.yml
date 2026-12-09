@@ -19,6 +19,8 @@ targets:
     info:
       path: App/Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: Signieren
         ESServer: ESIGN_SERVER_URL_PLACEHOLDER
         NSSupportsLiveActivities: true
@@ -33,6 +35,8 @@ targets:
     info:
       path: Widget/Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: Signieren
         ESServer: ESIGN_SERVER_URL_PLACEHOLDER
         NSWidgetWantsLocation: true
@@ -45,6 +49,8 @@ targets:
     info:
       path: Blocker/Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: Tracker-Blocker
         NSExtension:
           NSExtensionPointIdentifier: com.apple.Safari.content-blocker
@@ -57,6 +63,8 @@ targets:
     info:
       path: Darkmode/Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: Dunkelmodus
         NSExtension:
           NSExtensionPointIdentifier: com.apple.Safari.web-extension

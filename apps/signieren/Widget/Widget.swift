@@ -65,7 +65,7 @@ struct StatusView: View {
                         Text("\(w.temp)°").font(.system(size: 34, weight: .bold, design: .rounded))
                         Text("\(w.low)° / \(w.high)° · \(w.rain) %").font(.caption2).foregroundStyle(.secondary)
                         Spacer()
-                        Text(" Weather").font(.caption2).foregroundStyle(.secondary)
+                        Text("Apple Weather").font(.caption2).foregroundStyle(.secondary)
                     }
                 }
             }.foregroundStyle(.white)
