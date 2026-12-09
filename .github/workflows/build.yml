@@ -17,7 +17,7 @@ jobs:
         with: { name: tweaks, path: out/ }
 
   apps:
-    # IceCubes pinned before 2026-09 (later commits need an iOS SDK newer than the runner's Xcode 26.3)
+    # apps pinned before 2026-09 (later commits need an iOS SDK newer than the runner's Xcode 26.3)
     runs-on: macos-15
     strategy:
       fail-fast: false

@@ -11,6 +11,10 @@ esign-server (../esign-server), Objective-C runtime hooks, no Substrate.
 - Own app `apps/signieren` (XcodeGen, `scripts/build-own.sh`, CI job `own` incl. simulator screenshot artifact):
   app + widget + Safari blocker/dark mode. Server writes its URL into `ESServer` and signs with one explicit
   profile per bundle ID. Live Activity attributes type must stay `JobAttributes` (server push names it).
+- Tweak with a user value: catalog entry gets `"param"` (prompt text) and the source a 64-byte
+  `char PARAM[64] = "ESIGN_PARAM_PLACEHOLDER"`; the server writes the value in (only digits . , -), see fakeloc.
+- Matrix apps: IceCubes, Mlem, Wikipedia, pinned before 2026-09 (newer need a newer SDK than the runner has).
+  Swiftfin, Kiwix, Provenance tried 2026-12-09 and dropped (package resolution / prebuilt framework missing).
 - netlog: server patches the `ESIGN_SERVER_URL_PLACEHOLDER` bytes with its URL before injection.
 - Never in this public repo: the tailnet host name, keys, anything personal. No paid-feature unlocks.
 - Not verifiable here: behaviour on a device (Atakan tests).

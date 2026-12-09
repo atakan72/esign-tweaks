@@ -13,8 +13,9 @@ __attribute__((constructor)) static void init(void) {
     unsigned n = 0;
     Class *classes = objc_copyClassList(&n);
     for (unsigned i = 0; i < n; i++) {
-        Class c = classes[i];
-        if (!class_getSuperclass(c) || !class_respondsToSelector(c, @selector(supportedInterfaceOrientations))) continue;
+        Class c = classes[i], s = class_getSuperclass(c);  // superclass walk only: never messages a class (+initialize)
+        while (s && s != UIViewController.class) s = class_getSuperclass(s);
+        if (!s) continue;
         Method m = NULL;
         unsigned mc = 0;
         Method *ms = class_copyMethodList(c, &mc);  // only methods defined in this very class
