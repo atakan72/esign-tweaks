@@ -1,0 +1,25 @@
+name: build-any
+# Started by the esign-server ("Aus Quellcode bauen"): unsigned build of any public iOS app repo -> artifact "ipa".
+# Runs foreign code, so: read-only token, no secrets, nothing published; the server fetches the artifact itself.
+run-name: "any ${{ inputs.nonce }}"
+on:
+  workflow_dispatch:
+    inputs:
+      repo: { description: "https://github.com/owner/repo", required: true }
+      nonce: { description: "server job id", required: true }
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)" && xcodebuild -version
+      - env: { REPO: "${{ inputs.repo }}" }
+        run: bash scripts/build-any.sh "$REPO"
+      - uses: actions/upload-artifact@v4
+        with: { name: ipa, path: out/any.ipa, retention-days: 1 }

@@ -6,3 +6,4 @@ apps/signieren/Signieren.xcodeproj/
 apps/signieren/*/Info.plist
 apps/signieren/Blocker/blockerList.json
 shots/
+.claude/worktrees/
