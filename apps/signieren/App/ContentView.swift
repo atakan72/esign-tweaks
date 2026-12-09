@@ -13,7 +13,7 @@ struct Flex: Decodable {
 }
 
 struct AppItem: Decodable, Identifiable {
-    struct Opts: Decodable { var dylibs: [String]? }
+    struct Opts: Decodable { var dylibs: [String]?; var name: String?; var docs, minver, rm_ext, jit, boost: Bool? }
     var id: String
     var title: String
     var version: String
@@ -22,16 +22,25 @@ struct AppItem: Decodable, Identifiable {
     var install: String
     var update: Bool
     var opts: Opts?
+    var t: Double?
+    var orig: String?
+    var resignable: Bool?
+    var prev: String?
 }
 
 struct Job: Decodable, Identifiable {
-    var id: String { title + state }
+    var id: String
     var title: String
     var state: String
+    var progress: String?
+    var error: String?
 }
 
 struct ServerState: Decodable {
-    struct Status: Decodable { var days: Int?; var expires: String? }
+    struct Status: Decodable {
+        var days: Int?; var expires: String?; var team: String?; var profile: String?; var devices: Int?
+        var auto: Bool?; var jit: Bool?; var boost: Bool?; var udids: [String]?
+    }
     var apps: [AppItem]
     var status: Status
     var jobs: [Job]?
@@ -107,6 +116,7 @@ final class Model: ObservableObject {
     @Published var uploadText: String?
     @Published var progress: Double?
     @Published var notice: String?
+    @Published var msg: String?  // errors from the server, shown as an alert
 
     func installAll() async {
         struct R: Decodable { var count: Int }
@@ -146,13 +156,7 @@ final class Model: ObservableObject {
         uploadText = nil
     }
 
-    func run(_ path: String) async {
-        _ = try? await Server.post(path)
-        repeat {
-            await load()
-            try? await Task.sleep(for: .seconds(2))
-        } while jobs.contains { $0.state == "läuft" }
-    }
+    func run(_ path: String) async { await perform(path, [String: String]()) }
 }
 
 final class UploadProgress: NSObject, URLSessionTaskDelegate {
@@ -163,15 +167,50 @@ final class UploadProgress: NSObject, URLSessionTaskDelegate {
     }
 }
 
-enum Route: Hashable { case defaults, history, night }
-
 func iconURL(_ a: AppItem) -> URL? { a.icon.isEmpty ? nil : URL(string: a.icon, relativeTo: Server.base) }
 
 struct ContentView: View {
     @StateObject private var m = Model()
+
+    var body: some View {
+        TabView {
+            AppsTab(m: m).tabItem { Label("Apps", systemImage: "square.grid.2x2") }
+                .badge(m.state?.apps.filter(\.update).count ?? 0)
+            SourcesView(model: m).tabItem { Label("Quellen", systemImage: "magnifyingglass") }
+            UploadView(model: m).tabItem { Label("Hochladen", systemImage: "plus.circle") }
+            DeviceView(model: m).tabItem { Label("Gerät", systemImage: "iphone") }
+        }
+        .alert("Hinweis", isPresented: Binding(get: { m.msg != nil }, set: { if !$0 { m.msg = nil } })) {
+            Button("OK") {}
+        } message: { Text(m.msg ?? "") }
+        .onOpenURL { u in if u.isFileURL { Task { await m.upload(u) } } }
+        .task { await m.load() }
+    }
+}
+
+struct JobRows: View {
+    let jobs: [Job]
+    var body: some View {
+        if !jobs.isEmpty {
+            Section("Aufträge") {
+                ForEach(jobs) { j in
+                    Label("\(j.title): \(j.progress ?? j.state)", systemImage: j.state == "läuft" ? "arrow.triangle.2.circlepath" : "checkmark.circle")
+                }
+            }
+        }
+    }
+}
+
+struct AppsTab: View {
+    @ObservedObject var m: Model
     @Environment(\.openURL) private var openURL
-    @State private var route: Route?
-    @State private var confirmAll = false
+    @AppStorage("sort") private var sort = "new"
+    @State private var confirmResign = false
+
+    private var apps: [AppItem] {
+        let a = m.state?.apps ?? []
+        return sort == "az" ? a.sorted { $0.title.localizedCompare($1.title) == .orderedAscending } : a.sorted { ($0.t ?? 0) > ($1.t ?? 0) }
+    }
 
     var body: some View {
         NavigationStack {
@@ -187,15 +226,9 @@ struct ContentView: View {
                 if let d = m.state?.status.days, d <= 30 {
                     Label("Profil läuft in \(d) Tagen ab (\(m.state?.status.expires ?? "")).", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
-                if !m.jobs.isEmpty {
-                    Section("Aufträge") {
-                        ForEach(m.jobs) { j in
-                            Label("\(j.title): \(j.state)", systemImage: j.state == "läuft" ? "arrow.triangle.2.circlepath" : "checkmark.circle")
-                        }
-                    }
-                }
-                Section("Apps (\(m.state?.apps.count ?? 0))") {
-                    ForEach(m.state?.apps ?? []) { a in
+                JobRows(jobs: m.jobs)
+                Section("Apps (\(apps.count))") {
+                    ForEach(apps) { a in
                         NavigationLink(value: a.id) { row(a) }
                     }
                 }
@@ -208,34 +241,24 @@ struct ContentView: View {
             .navigationDestination(for: String.self) { id in
                 if let a = m.state?.apps.first(where: { $0.id == id }) { AppDetail(app: a, model: m) }
             }
-            .navigationDestination(item: $route) { r in
-                switch r {
-                case .defaults: DefaultsView()
-                case .history: HistoryView()
-                case .night: NightHelpView()
-                }
+            .confirmationDialog("Alle Apps neu signieren?", isPresented: $confirmResign, titleVisibility: .visible) {
+                Button("Neu signieren") { Task { await m.run("/api/resign-all") } }
             }
-            .alert("Alles installieren?", isPresented: $confirmAll) {
-                Button("Installieren") { Task { await m.installAll() } }
-                Button("Abbrechen", role: .cancel) {}
-            } message: { Text("Für jede App kommt eine Mitteilung mit Installieren-Knopf.") }
-            .onOpenURL { u in if u.isFileURL { Task { await m.upload(u) } } }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
-                        Button("Standard-Tweaks", systemImage: "slider.horizontal.3") { route = .defaults }
-                        Button("Verlauf", systemImage: "clock") { route = .history }
-                        Button("Nachts automatisch", systemImage: "moon") { route = .night }
-                        Button("Alles installieren", systemImage: "square.and.arrow.down.on.square") { confirmAll = true }
-                    } label: { Image(systemName: "ellipsis.circle") }
+                        Picker("Sortierung", selection: $sort) {
+                            Text("Neueste").tag("new")
+                            Text("A–Z").tag("az")
+                        }
+                    } label: { Image(systemName: "arrow.up.arrow.down") }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { Task { await m.run("/api/updates") } } label: { Image(systemName: "arrow.triangle.2.circlepath") }
-                    Button { Task { await m.run("/api/resign-all") } } label: { Image(systemName: "signature") }
+                    Button { confirmResign = true } label: { Image(systemName: "signature") }
                 }
             }
             .refreshable { await m.load() }
-            .task { await m.load() }
         }
     }
 
@@ -249,7 +272,10 @@ struct ContentView: View {
                 Text(a.update ? "Update \(a.version)" : a.version).font(.caption).foregroundStyle(a.update ? .green : .secondary)
             }
             Spacer()
-            Button("Installieren") { if let u = URL(string: a.install) { openURL(u) } }
+            Button("Installieren") {
+                if let u = URL(string: a.install) { openURL(u) }
+                if a.update { Task { _ = try? await Server.post("/api/apps/\(a.id)/seen"); await m.load() } }
+            }
                 .buttonStyle(.borderedProminent).controlSize(.small)
         }
     }
@@ -271,9 +297,13 @@ struct AppDetail: View {
         List {
             if let error { Text(error).foregroundStyle(.red) }
             Section {
-                Button("Installieren") { if let u = URL(string: app.install) { openURL(u) } }
+                Button("Installieren") {
+                    if let u = URL(string: app.install) { openURL(u) }
+                    if app.update { Task { _ = try? await Server.post("/api/apps/\(app.id)/seen"); await model.load() } }
+                }
                 NavigationLink("Netzwerk-Log") { NetlogView(app: app) }
             }
+            OptionsSections(app: app, model: model)
             if let p = privacy {
                 Section("Datenschutz") {
                     if p.trackers.isEmpty {

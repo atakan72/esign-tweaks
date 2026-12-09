@@ -1,0 +1,167 @@
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+extension Server {
+    /// Any method with an optional body; returns status code and body.
+    static func send(_ method: String, _ path: String, body: Data? = nil, type: String = "application/json") async throws -> (Int, Data) {
+        guard let base else { throw URLError(.badURL) }
+        var r = URLRequest(url: URL(string: path, relativeTo: base)!)
+        r.httpMethod = method
+        if let body { r.httpBody = body; r.setValue(type, forHTTPHeaderField: "Content-Type") }
+        let (d, resp) = try await URLSession.shared.data(for: r)
+        return ((resp as? HTTPURLResponse)?.statusCode ?? 0, d)
+    }
+
+    /// nil on success, else the server's {"error"} text.
+    static func failure(_ code: Int, _ data: Data) -> String? {
+        if (200..<300).contains(code) { return nil }
+        struct E: Decodable { var error: String? }
+        return (try? JSONDecoder().decode(E.self, from: data))?.error ?? "Fehler \(code)"
+    }
+
+    static func url(_ path: String) -> URL? { base.flatMap { URL(string: path, relativeTo: $0) } }
+}
+
+extension Model {
+    /// Sends the request and follows the job it starts. Returns the answer, or nil (with `msg` set) on an error.
+    @discardableResult
+    func perform<B: Encodable>(_ path: String, _ body: B, method: String = "POST") async -> Data? {
+        do {
+            let (code, data) = try await Server.send(method, path, body: JSONEncoder().encode(body))
+            if let e = Server.failure(code, data) { msg = e; return nil }
+            await settle()
+            return data
+        } catch {
+            msg = "Server nicht erreichbar. Ist Tailscale an?"
+            return nil
+        }
+    }
+
+    func settle() async {
+        await load()
+        var ran = false
+        while jobs.contains(where: { $0.state == "läuft" }) {
+            ran = true
+            try? await Task.sleep(for: .seconds(2))
+            await load()
+        }
+        if ran, let f = state?.jobs?.first(where: { $0.state == "fehler" }) { msg = "\(f.title): \(f.error ?? "Fehler")" }
+    }
+}
+
+private struct OptionsBody: Encodable { var name: String; var docs, minver, rm_ext, jit, boost: Bool }
+private struct SharedLink: Identifiable { let id = UUID(); let url: URL }
+
+/// Everything the web page's app sheet has beyond tweaks/privacy: options, icon, tweak file, duplicate, rollback, share, delete.
+struct OptionsSections: View {
+    let app: AppItem
+    @ObservedObject var model: Model
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var docs: Bool
+    @State private var minver: Bool
+    @State private var rmExt: Bool
+    @State private var jit: Bool
+    @State private var boost: Bool
+    @State private var photo: PhotosPickerItem?
+    @State private var pickTweak = false
+    @State private var link: SharedLink?
+    @State private var confirmDelete = false
+
+    init(app: AppItem, model: Model) {
+        self.app = app
+        self.model = model
+        let o = app.opts
+        _name = State(initialValue: o?.name ?? "")
+        _docs = State(initialValue: o?.docs ?? false)
+        _minver = State(initialValue: o?.minver ?? false)
+        _rmExt = State(initialValue: o?.rm_ext ?? false)
+        _jit = State(initialValue: o?.jit ?? false)
+        _boost = State(initialValue: o?.boost ?? false)
+    }
+
+    private var path: String { "/api/apps/\(app.id)" }
+
+    var body: some View {
+        if app.resignable == true {
+            Section("Optionen") {
+                TextField("Name", text: $name, prompt: Text(app.title))
+                PhotosPicker("Icon ändern", selection: $photo, matching: .images)
+                    .onChange(of: photo) { _, item in
+                        guard let item else { return }
+                        photo = nil
+                        Task {
+                            // the server only takes PNG
+                            guard let d = try? await item.loadTransferable(type: Data.self), let png = UIImage(data: d)?.pngData() else { return }
+                            await put("icon", png, "icon.png")
+                        }
+                    }
+                Toggle("In Dateien-App zeigen", isOn: $docs)
+                Toggle("Ältere iOS erlauben", isOn: $minver)
+                Toggle("Erweiterungen entfernen", isOn: $rmExt)
+                if model.state?.status.jit == true { Toggle("JIT erlauben (für StikDebug)", isOn: $jit) }
+                if model.state?.status.boost == true { Toggle("Mehr Speicher (Emulatoren, Spiele)", isOn: $boost) }
+                Button("Tweak-Datei (.dylib/.deb) wählen") { pickTweak = true }
+                    .fileImporter(isPresented: $pickTweak, allowedContentTypes: [.data]) { r in
+                        guard case .success(let u) = r else { return }
+                        let ok = u.startAccessingSecurityScopedResource()
+                        defer { if ok { u.stopAccessingSecurityScopedResource() } }
+                        guard let d = try? Data(contentsOf: u) else { return }
+                        Task { await put("tweak", d, u.lastPathComponent) }
+                    }
+                Button("Speichern & neu signieren") {
+                    let b = OptionsBody(name: name, docs: docs, minver: minver, rm_ext: rmExt, jit: jit, boost: boost)
+                    Task { await model.perform(path + "/options", b) }
+                }
+            }
+            Section {
+                if let p = app.prev, !p.isEmpty {
+                    Button("Zurück zu \(p)") { Task { await model.perform(path + "/rollback", [String: String]()) } }
+                }
+                Button("Teilen-Link") { Task { await share() } }
+                    .sheet(item: $link) { l in
+                        NavigationStack {
+                            List {
+                                Section { Text(l.url.absoluteString).font(.footnote).textSelection(.enabled) } footer: { Text("Der Link ist 24 Stunden gültig.") }
+                                ShareLink("Teilen", item: l.url)
+                            }
+                            .navigationTitle("Teilen-Link")
+                            .navigationBarTitleDisplayMode(.inline)
+                        }
+                        .presentationDetents([.medium])
+                    }
+                Button("Duplizieren") { Task { await model.perform(path + "/duplicate", [String: String]()) } }
+            }
+        } else {
+            Section { Text("Alte Version ohne Original – zum Anpassen neu laden.").foregroundStyle(.secondary) }
+        }
+        Section {
+            Button("Löschen", role: .destructive) { confirmDelete = true }
+                .confirmationDialog("„\(app.title)“ löschen?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                    Button("Löschen", role: .destructive) {
+                        Task {
+                            if await model.perform(path, [String: String](), method: "DELETE") != nil { dismiss() }
+                        }
+                    }
+                }
+        }
+    }
+
+    private func put(_ kind: String, _ data: Data, _ file: String) async {
+        let n = file.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "x"
+        do {
+            let (code, resp) = try await Server.send("PUT", "\(path)/\(kind)?name=\(n)", body: data, type: "application/octet-stream")
+            if let e = Server.failure(code, resp) { model.msg = e } else { await model.settle() }
+        } catch { model.msg = "Server nicht erreichbar. Ist Tailscale an?" }
+    }
+
+    private func share() async {
+        struct R: Decodable { var url: String }
+        do {
+            let (code, d) = try await Server.send("POST", path + "/share", body: Data("{}".utf8))
+            if let e = Server.failure(code, d) { model.msg = e; return }
+            if let r = try? JSONDecoder().decode(R.self, from: d), let u = URL(string: r.url) { link = SharedLink(url: u) }
+        } catch { model.msg = "Server nicht erreichbar. Ist Tailscale an?" }
+    }
+}
