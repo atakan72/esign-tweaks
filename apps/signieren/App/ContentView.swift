@@ -97,6 +97,38 @@ final class Model: ObservableObject {
         }
     }
 
+    @Published var uploadText: String?
+    @Published var progress: Double?
+
+    /// .ipa opened from Files/Share: PUT the raw file to /upload (the server signs it), then refresh the list.
+    func upload(_ file: URL) async {
+        guard let base = Server.base else { uploadText = "Diese App muss über deinen Signier-Server installiert werden."; return }
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        var r = URLRequest(url: base.appendingPathComponent("upload"))
+        r.httpMethod = "PUT"
+        r.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 900  // the answer may wait for the signing
+        let prog = UploadProgress { [weak self] f in Task { @MainActor in self?.progress = f } }
+        uploadText = "Lade \(file.lastPathComponent) hoch …"
+        progress = 0
+        defer { progress = nil }
+        do {
+            let (_, resp) = try await URLSession(configuration: cfg).upload(for: r, fromFile: file, delegate: prog)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            uploadText = (200..<300).contains(code) ? "Wird signiert" : "Fehler \(code) beim Hochladen."
+        } catch {
+            uploadText = "Hochladen fehlgeschlagen. Ist Tailscale an?"
+            return
+        }
+        repeat {
+            await load()
+            try? await Task.sleep(for: .seconds(2))
+        } while jobs.contains { $0.state == "läuft" }
+        uploadText = nil
+    }
+
     func run(_ path: String) async {
         _ = try? await Server.post(path)
         repeat {
@@ -106,16 +138,33 @@ final class Model: ObservableObject {
     }
 }
 
+final class UploadProgress: NSObject, URLSessionTaskDelegate {
+    let onProgress: (Double) -> Void
+    init(_ f: @escaping (Double) -> Void) { onProgress = f }
+    func urlSession(_ s: URLSession, task: URLSessionTask, didSendBodyData b: Int64, totalBytesSent sent: Int64, totalBytesExpectedToSend total: Int64) {
+        if total > 0 { onProgress(Double(sent) / Double(total)) }
+    }
+}
+
+enum Route: Hashable { case defaults, history, night }
+
 func iconURL(_ a: AppItem) -> URL? { a.icon.isEmpty ? nil : URL(string: a.icon, relativeTo: Server.base) }
 
 struct ContentView: View {
     @StateObject private var m = Model()
     @Environment(\.openURL) private var openURL
+    @State private var route: Route?
 
     var body: some View {
         NavigationStack {
             List {
                 if let e = m.error { Text(e).foregroundStyle(.red) }
+                if let u = m.uploadText {
+                    VStack(alignment: .leading) {
+                        Text(u)
+                        if let p = m.progress, p < 1 { ProgressView(value: p) } else if m.progress != nil { ProgressView() }
+                    }
+                }
                 if let d = m.state?.status.days, d <= 30 {
                     Label("Profil läuft in \(d) Tagen ab (\(m.state?.status.expires ?? "")).", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
@@ -140,7 +189,22 @@ struct ContentView: View {
             .navigationDestination(for: String.self) { id in
                 if let a = m.state?.apps.first(where: { $0.id == id }) { AppDetail(app: a, model: m) }
             }
+            .navigationDestination(item: $route) { r in
+                switch r {
+                case .defaults: DefaultsView()
+                case .history: HistoryView()
+                case .night: NightHelpView()
+                }
+            }
+            .onOpenURL { u in if u.isFileURL { Task { await m.upload(u) } } }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Button("Standard-Tweaks", systemImage: "slider.horizontal.3") { route = .defaults }
+                        Button("Verlauf", systemImage: "clock") { route = .history }
+                        Button("Nachts automatisch", systemImage: "moon") { route = .night }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { Task { await m.run("/api/updates") } } label: { Image(systemName: "arrow.triangle.2.circlepath") }
                     Button { Task { await m.run("/api/resign-all") } } label: { Image(systemName: "signature") }

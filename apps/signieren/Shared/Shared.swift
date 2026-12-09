@@ -25,6 +25,19 @@ enum Server {
     }
 }
 
+extension Server {
+    /// POST with an arbitrary Encodable body; returns status code and body (callers show the server's {"error"} text).
+    static func postJSON<B: Encodable>(_ path: String, _ body: B) async throws -> (Int, Data) {
+        guard let base else { throw URLError(.badURL) }
+        var r = URLRequest(url: URL(string: path, relativeTo: base)!)
+        r.httpMethod = "POST"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try JSONEncoder().encode(body)
+        let (d, resp) = try await URLSession.shared.data(for: r)
+        return ((resp as? HTTPURLResponse)?.statusCode ?? 0, d)
+    }
+}
+
 /// Live Activity for a server job; the server starts and ends it by push (attributes-type "JobAttributes").
 struct JobAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
