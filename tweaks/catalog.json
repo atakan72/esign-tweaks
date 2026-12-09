@@ -17,5 +17,6 @@
  {"id": "lang", "name": "Sprache der App", "description": "Die App läuft in einer anderen Sprache als das iPhone.", "param": "Sprache, z. B. en, en_US, tr_TR, fr"},
  {"id": "keepawake", "name": "Bildschirm bleibt an", "description": "Solange die App offen ist, wird der Bildschirm nie dunkel."},
  {"id": "fps", "name": "FPS- und Speicheranzeige", "description": "Kleine Anzeige oben rechts mit Bildrate und Arbeitsspeicher."},
+ {"id": "timelimit", "name": "Zeitlimit pro Tag", "description": "Nach der eingestellten Zeit sperrt sich die App bis Mitternacht („Noch 5 Minuten“ möglich).", "param": "Minuten pro Tag, z. B. 30"},
  {"id": "cleancache", "name": "Cache per Schütteln leeren", "description": "iPhone schütteln: Zwischenspeicher der App wird gelöscht, Logins bleiben."}
 ]
