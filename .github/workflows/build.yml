@@ -17,15 +17,13 @@ jobs:
         with: { name: tweaks, path: out/ }
 
   apps:
-    # off: IceCubes at this sha needs a newer iOS SDK than the runner's Xcode 26.3 (2026-12-09); NetNewsWire needs its
-    # own API keys. Re-enable by removing this line once a matrix app builds.
-    if: ${{ false }}
+    # IceCubes pinned before 2026-09 (later commits need an iOS SDK newer than the runner's Xcode 26.3)
     runs-on: macos-15
     strategy:
       fail-fast: false
       matrix:   # upstream pinned to reviewed commits; bump sha to update an app
         include:
-          - { slug: icecubes, url: "https://github.com/Dimillian/IceCubesApp", sha: 98098b9c4b5928f89f338203193c2bf40ab7f38c, proj: IceCubesApp.xcodeproj, scheme: IceCubesApp }
+          - { slug: icecubes, url: "https://github.com/Dimillian/IceCubesApp", sha: b2db3033fbf67a97b54d25d6dac2df8a029b26b1, proj: IceCubesApp.xcodeproj, scheme: IceCubesApp }
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
