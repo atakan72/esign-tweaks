@@ -119,6 +119,7 @@ struct DeepLinks: ViewModifier {
 struct OfflineBanner: View {
     @ObservedObject var model: Model
     private let tailscale = URL(string: "tailscale://")!
+    @State private var offlineSheet = false
 
     var body: some View {
         if let e = model.error {
@@ -129,7 +130,9 @@ struct OfflineBanner: View {
                     if UIApplication.shared.canOpenURL(tailscale) {
                         Button("Tailscale öffnen") { UIApplication.shared.open(tailscale) }.buttonStyle(.borderless)
                     }
+                    Button("Offline signieren") { offlineSheet = true }.buttonStyle(.borderless)
                 }
+                .sheet(isPresented: $offlineSheet) { OfflineSheet() }
             } else {
                 Text(e).foregroundStyle(.red)
             }

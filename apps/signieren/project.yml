@@ -9,12 +9,15 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
+packages:
+  Zsign: { url: "https://github.com/khcrysalis/Zsign-Package", branch: package }  # MIT; branch pin because the package uses unsafeFlags
+  Zip: { url: "https://github.com/marmelroy/Zip", from: "2.1.2" }  # MIT
 targets:
   Signieren:
     type: application
     platform: iOS
     sources: [App, Shared]
-    dependencies: [{ target: Widget }, { target: Blocker }, { target: Darkmode }, { target: Share }]
+    dependencies: [{ target: Widget }, { target: Blocker }, { target: Darkmode }, { target: Share }, { package: Zsign }, { package: Zip }]
     settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: com.atakan.signieren, ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon } }
     entitlements:
       path: App/Signieren.entitlements
