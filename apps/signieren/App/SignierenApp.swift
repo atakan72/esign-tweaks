@@ -52,6 +52,8 @@ struct SignierenShortcuts: AppShortcutsProvider {
                     shortTitle: "Alles neu signieren", systemImageName: "signature")
         AppShortcut(intent: InstallAppIntent(), phrases: ["Installiere \(\.$app) mit \(.applicationName)"],
                     shortTitle: "App installieren", systemImageName: "arrow.down.app")
+        AppShortcut(intent: NewsIntent(), phrases: ["Was gibt's Neues bei \(.applicationName)", "Neuigkeiten von \(.applicationName)"],
+                    shortTitle: "Was gibt's Neues", systemImageName: "newspaper")
     }
 }
 

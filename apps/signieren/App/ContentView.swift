@@ -42,6 +42,7 @@ struct Tweak: Decodable, Identifiable {
     var name: String
     var desc: String
     var param: String?
+    init(id: String) { self.id = id; name = id; desc = ""; param = nil }
     enum K: String, CodingKey { case id, name, desc, description, param }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
@@ -50,6 +51,12 @@ struct Tweak: Decodable, Identifiable {
         desc = (try? c.decode(String.self, forKey: .desc)) ?? (try? c.decode(String.self, forKey: .description)) ?? ""
         param = try? c.decode(String.self, forKey: .param)
     }
+}
+
+struct Privacy: Decodable {
+    struct Perm: Decodable { var key: String; var text: String }
+    var trackers: [String]
+    var permissions: [Perm]
 }
 
 struct Netlog: Decodable {
@@ -99,6 +106,16 @@ final class Model: ObservableObject {
 
     @Published var uploadText: String?
     @Published var progress: Double?
+    @Published var notice: String?
+
+    func installAll() async {
+        struct R: Decodable { var count: Int }
+        do {
+            let (code, data) = try await Server.postJSON("/api/install-all", [String: String]())
+            if (200..<300).contains(code), let r = try? JSONDecoder().decode(R.self, from: data) { notice = "\(r.count) Mitteilungen kommen" }
+            else { notice = "Fehlgeschlagen (\(code))." }
+        } catch { notice = "Server nicht erreichbar. Ist Tailscale an?" }
+    }
 
     /// .ipa opened from Files/Share: PUT the raw file to /upload (the server signs it), then refresh the list.
     func upload(_ file: URL) async {
@@ -154,11 +171,13 @@ struct ContentView: View {
     @StateObject private var m = Model()
     @Environment(\.openURL) private var openURL
     @State private var route: Route?
+    @State private var confirmAll = false
 
     var body: some View {
         NavigationStack {
             List {
                 if let e = m.error { Text(e).foregroundStyle(.red) }
+                if let n = m.notice { Label(n, systemImage: "bell.badge") }
                 if let u = m.uploadText {
                     VStack(alignment: .leading) {
                         Text(u)
@@ -196,6 +215,10 @@ struct ContentView: View {
                 case .night: NightHelpView()
                 }
             }
+            .alert("Alles installieren?", isPresented: $confirmAll) {
+                Button("Installieren") { Task { await m.installAll() } }
+                Button("Abbrechen", role: .cancel) {}
+            } message: { Text("Für jede App kommt eine Mitteilung mit Installieren-Knopf.") }
             .onOpenURL { u in if u.isFileURL { Task { await m.upload(u) } } }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -203,6 +226,7 @@ struct ContentView: View {
                         Button("Standard-Tweaks", systemImage: "slider.horizontal.3") { route = .defaults }
                         Button("Verlauf", systemImage: "clock") { route = .history }
                         Button("Nachts automatisch", systemImage: "moon") { route = .night }
+                        Button("Alles installieren", systemImage: "square.and.arrow.down.on.square") { confirmAll = true }
                     } label: { Image(systemName: "ellipsis.circle") }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -235,6 +259,7 @@ struct AppDetail: View {
     let app: AppItem
     @ObservedObject var model: Model
     @State private var tweaks: [Tweak] = []
+    @State private var privacy: Privacy?
     @State private var asking: Tweak?
     @State private var value = ""
     @State private var error: String?
@@ -249,6 +274,24 @@ struct AppDetail: View {
                 Button("Installieren") { if let u = URL(string: app.install) { openURL(u) } }
                 NavigationLink("Netzwerk-Log") { NetlogView(app: app) }
             }
+            if let p = privacy {
+                Section("Datenschutz") {
+                    if p.trackers.isEmpty {
+                        Label("Keine bekannten Tracker", systemImage: "checkmark.shield").foregroundStyle(.green)
+                    } else {
+                        Label("Tracker: " + p.trackers.joined(separator: ", "), systemImage: "exclamationmark.shield").foregroundStyle(.red)
+                        if !isOn(Tweak(id: "trackerblock")) {
+                            Button("Tracker-Blocker einschalten") { send(Tweak(id: "trackerblock"), nil) }
+                        }
+                    }
+                    ForEach(p.permissions, id: \.key) { perm in
+                        VStack(alignment: .leading) {
+                            Text(perm.key).font(.caption).foregroundStyle(.secondary)
+                            Text(perm.text)
+                        }
+                    }
+                }
+            }
             Section("Tweaks") {
                 ForEach(tweaks) { t in
                     Toggle(isOn: Binding(get: { isOn(t) }, set: { on in toggle(t, on) })) {
@@ -261,7 +304,10 @@ struct AppDetail: View {
             }
         }
         .navigationTitle(app.title)
-        .task { tweaks = (try? await Server.get("/api/tweaks", as: [Tweak].self)) ?? [] }
+        .task {
+            tweaks = (try? await Server.get("/api/tweaks", as: [Tweak].self)) ?? []
+            privacy = try? await Server.get("/api/apps/\(app.id)/privacy", as: Privacy.self)
+        }
         .alert(asking?.param ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
             TextField("Wert", text: $value)
             Button("Hinzufügen") { if let t = asking { send(t, value) } }

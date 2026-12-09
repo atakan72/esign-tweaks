@@ -25,6 +25,16 @@ struct LibraryAppQuery: EntityStringQuery {
     func suggestedEntities() async throws -> [LibraryApp] { try await all() }
 }
 
+struct NewsIntent: AppIntent {
+    static let title: LocalizedStringResource = "Was gibt's Neues"
+    private struct News: Decodable { var text: String }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let n = try await Server.get("/api/news", as: News.self)
+        return .result(dialog: IntentDialog(stringLiteral: n.text))
+    }
+}
+
 struct InstallAppIntent: AppIntent {
     static let title: LocalizedStringResource = "App installieren"
     @Parameter(title: "App") var app: LibraryApp
