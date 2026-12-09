@@ -11,7 +11,7 @@ git submodule update -q --init --recursive --depth 1
 kind=-project; [[ "$proj" == *.xcworkspace ]] && kind=-workspace
 xcodebuild $kind "$proj" -scheme "$scheme" -configuration Release -sdk iphoneos -destination generic/platform=iOS \
   -derivedDataPath "$root/build/dd-$slug" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-  build | tail -n 30
+  build > "$root/build/$slug.log" 2>&1 || { grep -E "error:|\*\* BUILD FAILED" "$root/build/$slug.log" | cut -c1-400 | head -n 25; exit 1; }
 app=$(find "$root/build/dd-$slug/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' | head -n 1)
 [ -n "$app" ] || { echo "no .app built"; exit 1; }
 rm -rf "$root/build/pay-$slug" && mkdir -p "$root/build/pay-$slug/Payload"
