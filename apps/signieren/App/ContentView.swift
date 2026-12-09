@@ -90,7 +90,7 @@ final class Model: ObservableObject {
         do {
             let s = try await Server.get("/api/state", as: ServerState.self)
             state = s
-            jobs = s.jobs ?? []
+            jobs = (s.jobs ?? []).filter { $0.state == "läuft" }  // finished/failed ones live in "Verlauf"
             error = nil
         } catch {
             self.error = "Server nicht erreichbar. Ist Tailscale an?"
