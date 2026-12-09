@@ -12,15 +12,30 @@ struct SignierenApp: App {
     init() {
         location.requestWhenInUseAuthorization()  // the widget may only read the location once the app has it
         Task { for await t in Activity<JobAttributes>.pushToStartTokenUpdates { try? await Server.post("/api/la", ["kind": "start", "token": t.hex]) } }
-        Task {
-            for await activity in Activity<JobAttributes>.activityUpdates {
-                Task { for await t in activity.pushTokenUpdates { try? await Server.post("/api/la", ["kind": "update", "token": t.hex]) } }
-            }
+        // activities that already exist at launch, then every new one: report the update token as early as possible
+        for activity in Activity<JobAttributes>.activities { Self.observeToken(activity) }
+        Task { for await activity in Activity<JobAttributes>.activityUpdates { Self.observeToken(activity) } }
+    }
+
+    private static func observeToken(_ activity: Activity<JobAttributes>) {
+        Task { for await t in activity.pushTokenUpdates { try? await Server.post("/api/la", ["kind": "update", "token": t.hex]) } }
+    }
+
+    /// The server ends activities by push; if that never arrived and nothing runs any more, end them here.
+    private static func endStaleActivities() async {
+        guard let s = try? await Server.get("/api/state", as: ServerState.self),
+              !(s.jobs ?? []).contains(where: { $0.state == "läuft" }) else { return }
+        for a in Activity<JobAttributes>.activities {
+            let done = JobAttributes.ContentState(title: a.content.state.title, state: "fertig")
+            await a.end(ActivityContent(state: done, staleDate: nil), dismissalPolicy: .immediate)
         }
     }
 
+    @Environment(\.scenePhase) private var phase
+
     var body: some Scene {
         WindowGroup { ContentView().preferredColorScheme(.dark) }
+            .onChange(of: phase) { _, p in if p == .active { Task { await Self.endStaleActivities() } } }
     }
 }
 
