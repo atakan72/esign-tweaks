@@ -18,6 +18,6 @@
  {"id": "keepawake", "name": "Bildschirm bleibt an", "description": "Solange die App offen ist, wird der Bildschirm nie dunkel."},
  {"id": "fps", "name": "FPS- und Speicheranzeige", "description": "Kleine Anzeige oben rechts mit Bildrate und Arbeitsspeicher."},
  {"id": "timelimit", "name": "Zeitlimit pro Tag", "description": "Nach der eingestellten Zeit sperrt sich die App bis Mitternacht („Noch 5 Minuten“ möglich).", "param": "Minuten pro Tag, z. B. 30"},
- {"id": "offline", "name": "Offline-Modus", "description": "Die App bekommt kein Internet mehr: keine Werbung, kein Nach-Hause-Funken (Webseiten in der App ausgenommen)."},
+ {"id": "offline", "name": "Offline-Modus", "description": "Sperrt die normalen Web-Anfragen der App (damit die meisten Werbe- und Tracking-Aufrufe). Webseiten in der App und eigene Netzwerkverbindungen sind nicht abgedeckt."},
  {"id": "cleancache", "name": "Cache per Schütteln leeren", "description": "iPhone schütteln: Zwischenspeicher der App wird gelöscht, Logins bleiben."}
 ]
