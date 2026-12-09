@@ -11,5 +11,11 @@
  {"id": "rotate", "name": "Alle Ausrichtungen", "description": "Jeder Bildschirm dreht sich mit, auch wenn die App nur Hochformat erlaubt."},
  {"id": "fakeloc", "name": "Standort vortäuschen", "description": "Die App sieht immer den Ort, den du beim Hinzufügen angibst.", "param": "Ort als Breite,Länge (z. B. 48.137,11.575)"},
  {"id": "touches", "name": "Berührungen zeigen", "description": "Ein Kreis unter jedem Finger, gut für Bildschirmaufnahmen."},
- {"id": "videospeed", "name": "Video-Tempo", "description": "Mit drei Fingern doppelt tippen: 1x, 1,25x, 1,5x, 2x, 0,75x."}
+ {"id": "videospeed", "name": "Video-Tempo", "description": "Mit drei Fingern doppelt tippen: 1x, 1,25x, 1,5x, 2x, 0,75x."},
+ {"id": "applock", "name": "App-Sperre (Face ID)", "description": "Die App öffnet sich erst nach Face ID oder Code; im App-Umschalter ist der Inhalt verdeckt."},
+ {"id": "clipwatch", "name": "Zwischenablage-Wächter", "description": "Ein Hinweis erscheint, sobald die App die Zwischenablage liest."},
+ {"id": "lang", "name": "Sprache der App", "description": "Die App läuft in einer anderen Sprache als das iPhone.", "param": "Sprache, z. B. en, en_US, tr_TR, fr"},
+ {"id": "keepawake", "name": "Bildschirm bleibt an", "description": "Solange die App offen ist, wird der Bildschirm nie dunkel."},
+ {"id": "fps", "name": "FPS- und Speicheranzeige", "description": "Kleine Anzeige oben rechts mit Bildrate und Arbeitsspeicher."},
+ {"id": "cleancache", "name": "Cache per Schütteln leeren", "description": "iPhone schütteln: Zwischenspeicher der App wird gelöscht, Logins bleiben."}
 ]
