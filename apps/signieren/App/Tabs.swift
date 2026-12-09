@@ -83,6 +83,7 @@ struct SourcesView: View {
                 Section("Quellen verwalten") {
                     TextField("https://… (eine oder mehrere Quellen, je Zeile eine)", text: $newText, axis: .vertical)
                         .lineLimit(2...6).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                    PasteRow(text: $newText)
                     Button("Hinzufügen") { Task { await add() } }.disabled(newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     ForEach(data?.urls ?? [], id: \.self) { u in
                         let s = data?.sources.first { $0.url == u }
@@ -125,15 +126,13 @@ struct SourcesView: View {
     }
 
     private func add() async {
-        struct R: Decodable { struct Bad: Decodable { var url: String; var why: String }; var bad: [Bad] }
         let text = newText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let d = await model.perform("/api/sources", ["add": text]), let r = try? JSONDecoder().decode(R.self, from: d) else { return }
-        newText = ""
-        let n = text.split(whereSeparator: \.isWhitespace).count - r.bad.count
-        var m = "\(n) hinzugefügt"
-        if !r.bad.isEmpty { m += ", \(r.bad.count) übersprungen (" + Array(Set(r.bad.map(\.why))).sorted().joined(separator: ", ") + ")" }
-        model.msg = m
-        await reload(true)
+        do {
+            let r = try await Server.addSources(text)
+            if r.ok { newText = "" }
+            model.msg = r.text
+            await reload(true)
+        } catch { model.msg = "Server nicht erreichbar. Ist Tailscale an?" }
     }
 }
 
@@ -160,6 +159,7 @@ struct UploadView: View {
                 } footer: { Text("Wird signiert und landet in „Apps“.") }
                 Section {
                     TextField("https://…/App.ipa", text: $link).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                    PasteRow(text: $link)
                     Button("Laden") {
                         let u = link.trimmingCharacters(in: .whitespacesAndNewlines)
                         Task { if await model.perform("/api/fetch", ["url": u]) != nil { link = "" } }
@@ -183,13 +183,15 @@ struct UploadView: View {
 
 // MARK: Gerät
 
-enum Route: Hashable { case defaults, history, night }
+enum Route: Hashable { case defaults, history, night, catalog }
 
 struct DeviceView: View {
     @ObservedObject var model: Model
     @Environment(\.openURL) private var openURL
     @State private var confirmAll = false
     @State private var confirmResign = false
+    @State private var tick = 0
+    @AppStorage("faceid") private var faceID = false
 
     var body: some View {
         NavigationStack {
@@ -211,6 +213,10 @@ struct DeviceView: View {
                         Text(u.isEmpty ? "Noch kein Gerät ausgelesen." : u.joined(separator: "\n")).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                ServerSections(tick: tick)
+                Section("Sicherheit") {
+                    Toggle("App mit Face ID sperren", isOn: $faceID)
+                }
                 Section("Mitteilungen") {
                     Button("Testmitteilung senden") { Task { await testPush() } }
                 }
@@ -218,6 +224,7 @@ struct DeviceView: View {
                     Button("Alles installieren") { confirmAll = true }
                 }
                 Section {
+                    NavigationLink("Tweak-Katalog", value: Route.catalog)
                     NavigationLink("Standard-Tweaks", value: Route.defaults)
                     NavigationLink("Verlauf", value: Route.history)
                     NavigationLink("Nachts automatisch", value: Route.night)
@@ -234,6 +241,7 @@ struct DeviceView: View {
                 case .defaults: DefaultsView()
                 case .history: HistoryView()
                 case .night: NightHelpView()
+                case .catalog: TweakCatalogView(model: model)
                 }
             }
             .alert("Alles installieren?", isPresented: $confirmAll) {
@@ -243,7 +251,7 @@ struct DeviceView: View {
             .confirmationDialog("Alle Apps neu signieren?", isPresented: $confirmResign, titleVisibility: .visible) {
                 Button("Neu signieren") { Task { await model.run("/api/resign-all") } }
             }
-            .refreshable { await model.load() }
+            .refreshable { tick += 1; await model.load() }
         }
     }
 

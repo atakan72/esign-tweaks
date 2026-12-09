@@ -22,12 +22,16 @@ struct DefaultsView: View {
             } footer: { Text("Neue Apps bekommen diese Tweaks automatisch.") }
         }
         .navigationTitle("Standard-Tweaks")
-        .task {
-            do {
-                catalog = try await Server.get("/api/tweaks", as: [Tweak].self)
-                selected = try await Server.get("/api/defaults", as: Defaults.self).tweaks
-            } catch { self.error = "Server nicht erreichbar." }
-        }
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        do {
+            catalog = try await Server.get("/api/tweaks", as: [Tweak].self)
+            selected = try await Server.get("/api/defaults", as: Defaults.self).tweaks
+            error = nil
+        } catch { self.error = "Server nicht erreichbar." }
     }
 
     private func set(_ id: String, _ on: Bool) {

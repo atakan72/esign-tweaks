@@ -28,6 +28,13 @@ final class ShareModel: ObservableObject {
     func start(_ items: [NSExtensionItem]) async {
         guard let url = await firstURL(items) else { return finish("Kein Link gefunden.") }
         let repo = Self.githubRepo(url)
+        if repo == nil, Self.looksLikeSource(url) {
+            do {
+                let r = try await Server.addSources(url.absoluteString)
+                finish(r.text, ok: r.ok)
+            } catch { finish("Server nicht erreichbar. Ist Tailscale an?") }
+            return
+        }
         let path = repo == nil ? "/api/fetch" : "/api/build"
         let body = repo == nil ? ["url": url.absoluteString] : ["repo": repo!]
         do {
@@ -53,6 +60,13 @@ final class ShareModel: ObservableObject {
             if let u = try? await p.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL { return u }
         }
         return nil
+    }
+
+    /// AltStore source: path ends in .json, or the link mentions altstore / repo / source (never an .ipa).
+    static func looksLikeSource(_ url: URL) -> Bool {
+        let s = url.absoluteString.lowercased()
+        if url.path.lowercased().hasSuffix(".ipa") { return false }
+        return url.path.lowercased().hasSuffix(".json") || ["altstore", "repo", "source"].contains { s.contains($0) }
     }
 
     /// https://github.com/<owner>/<repo>[.git][/] -> canonical repo URL, otherwise nil.

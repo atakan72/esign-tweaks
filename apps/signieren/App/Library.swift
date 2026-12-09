@@ -46,8 +46,13 @@ extension Model {
             try? await Task.sleep(for: .seconds(2))
             await load()
         }
-        if ran, let f = state?.jobs?.first(where: { $0.state == "fehler" }) { msg = "\(f.title): \(f.error ?? "Fehler")" }
+        guard ran else { return }
+        let f = state?.jobs?.first(where: { $0.state == "fehler" })
+        if let f { msg = "\(f.title): \(f.error ?? "Fehler")" }
+        finished(failed: f != nil)
     }
+
+    func finished(failed: Bool) { self.failed = failed; done += 1 }
 }
 
 private struct OptionsBody: Encodable { var name: String; var docs, minver, rm_ext, jit, boost: Bool }
@@ -125,11 +130,12 @@ struct OptionsSections: View {
                             List {
                                 Section { Text(l.url.absoluteString).font(.footnote).textSelection(.enabled) } footer: { Text("Der Link ist 24 Stunden gültig.") }
                                 ShareLink("Teilen", item: l.url)
+                                Section { QRCode(text: l.url.absoluteString).frame(maxWidth: .infinity) } footer: { Text("Zum Scannen für Familie und Freunde.") }
                             }
                             .navigationTitle("Teilen-Link")
                             .navigationBarTitleDisplayMode(.inline)
                         }
-                        .presentationDetents([.medium])
+                        .presentationDetents([.medium, .large])
                     }
                 Button("Duplizieren") { Task { await model.perform(path + "/duplicate", [String: String]()) } }
             }

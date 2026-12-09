@@ -26,6 +26,9 @@ struct AppItem: Decodable, Identifiable {
     var orig: String?
     var resignable: Bool?
     var prev: String?
+    var pause: Bool?
+    var notes: String?
+    var size: Int?
 }
 
 struct Job: Decodable, Identifiable {
@@ -100,15 +103,25 @@ final class Model: ObservableObject {
     @Published var state: ServerState?
     @Published var jobs: [Job] = []
     @Published var error: String?
+    @Published var offline = false
+    @Published var tab = "apps"
+    @Published var path: [String] = []
+    @Published var addURL: String?
+    @Published var done = 0  // bumps when a followed job ends (haptic)
+    @Published var failed = false
 
     func load() async {
         guard Server.base != nil else { error = "Diese App muss über deinen Signier-Server installiert werden."; return }
         do {
-            let s = try await Server.get("/api/state", as: ServerState.self)
+            let s = try await Extras.fetchState()
             state = s
             jobs = (s.jobs ?? []).filter { $0.state == "läuft" }  // finished/failed ones live in "Verlauf"
             error = nil
+            offline = false
+            Task { await Extras.afterLoad(s.apps) }
         } catch {
+            if state == nil { state = Extras.cachedState() }
+            offline = true
             self.error = "Server nicht erreichbar. Ist Tailscale an?"
         }
     }
@@ -153,6 +166,7 @@ final class Model: ObservableObject {
             await load()
             try? await Task.sleep(for: .seconds(2))
         } while jobs.contains { $0.state == "läuft" }
+        finished(failed: state?.jobs?.contains { $0.state == "fehler" } == true)
         uploadText = nil
     }
 
@@ -173,17 +187,18 @@ struct ContentView: View {
     @StateObject private var m = Model()
 
     var body: some View {
-        TabView {
-            AppsTab(m: m).tabItem { Label("Apps", systemImage: "square.grid.2x2") }
+        TabView(selection: $m.tab) {
+            AppsTab(m: m).tabItem { Label("Apps", systemImage: "square.grid.2x2") }.tag("apps")
                 .badge(m.state?.apps.filter(\.update).count ?? 0)
-            SourcesView(model: m).tabItem { Label("Quellen", systemImage: "magnifyingglass") }
-            UploadView(model: m).tabItem { Label("Hochladen", systemImage: "plus.circle") }
-            DeviceView(model: m).tabItem { Label("Gerät", systemImage: "iphone") }
+            SourcesView(model: m).tabItem { Label("Quellen", systemImage: "magnifyingglass") }.tag("quellen")
+            UploadView(model: m).tabItem { Label("Hochladen", systemImage: "plus.circle") }.tag("hochladen")
+            DeviceView(model: m).tabItem { Label("Gerät", systemImage: "iphone") }.tag("geraet")
         }
         .alert("Hinweis", isPresented: Binding(get: { m.msg != nil }, set: { if !$0 { m.msg = nil } })) {
             Button("OK") {}
         } message: { Text(m.msg ?? "") }
         .onOpenURL { u in if u.isFileURL { Task { await m.upload(u) } } }
+        .modifier(DeepLinks(m: m))
         .task { await m.load() }
     }
 }
@@ -206,16 +221,18 @@ struct AppsTab: View {
     @Environment(\.openURL) private var openURL
     @AppStorage("sort") private var sort = "new"
     @State private var confirmResign = false
+    @State private var query = ""
 
     private var apps: [AppItem] {
-        let a = m.state?.apps ?? []
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let a = (m.state?.apps ?? []).filter { q.isEmpty || $0.title.localizedCaseInsensitiveContains(q) }
         return sort == "az" ? a.sorted { $0.title.localizedCompare($1.title) == .orderedAscending } : a.sorted { ($0.t ?? 0) > ($1.t ?? 0) }
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $m.path) {
             List {
-                if let e = m.error { Text(e).foregroundStyle(.red) }
+                OfflineBanner(model: m)
                 if let n = m.notice { Label(n, systemImage: "bell.badge") }
                 if let u = m.uploadText {
                     VStack(alignment: .leading) {
@@ -227,10 +244,12 @@ struct AppsTab: View {
                     Label("Profil läuft in \(d) Tagen ab (\(m.state?.status.expires ?? "")).", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
                 JobRows(jobs: m.jobs)
-                Section("Apps (\(apps.count))") {
+                Section {
                     ForEach(apps) { a in
                         NavigationLink(value: a.id) { row(a) }
                     }
+                } header: { Text("Apps (\(apps.count))") } footer: {
+                    Text("Bibliothek: \(bytes((m.state?.apps ?? []).reduce(0) { $0 + ($1.size ?? 0) }))")
                 }
                 Section {
                     Text("Safari: Einstellungen › Apps › Safari › Erweiterungen › Tracker-Blocker / Dunkelmodus einschalten.").font(.footnote).foregroundStyle(.secondary)
@@ -238,6 +257,7 @@ struct AppsTab: View {
                 }
             }
             .navigationTitle("Apps")
+            .searchable(text: $query, prompt: "Apps suchen")
             .navigationDestination(for: String.self) { id in
                 if let a = m.state?.apps.first(where: { $0.id == id }) { AppDetail(app: a, model: m) }
             }
@@ -303,6 +323,7 @@ struct AppDetail: View {
                 }
                 NavigationLink("Netzwerk-Log") { NetlogView(app: app) }
             }
+            AppExtras(app: app, model: model)
             OptionsSections(app: app, model: model)
             if let p = privacy {
                 Section("Datenschutz") {
@@ -334,15 +355,18 @@ struct AppDetail: View {
             }
         }
         .navigationTitle(app.title)
-        .task {
-            tweaks = (try? await Server.get("/api/tweaks", as: [Tweak].self)) ?? []
-            privacy = try? await Server.get("/api/apps/\(app.id)/privacy", as: Privacy.self)
-        }
+        .task { await reload() }
+        .refreshable { await reload(); await model.load() }
         .alert(asking?.param ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
             TextField("Wert", text: $value)
             Button("Hinzufügen") { if let t = asking { send(t, value) } }
             Button("Abbrechen", role: .cancel) {}
         }
+    }
+
+    private func reload() async {
+        tweaks = (try? await Server.get("/api/tweaks", as: [Tweak].self)) ?? tweaks
+        privacy = try? await Server.get("/api/apps/\(app.id)/privacy", as: Privacy.self)
     }
 
     private func toggle(_ t: Tweak, _ on: Bool) {

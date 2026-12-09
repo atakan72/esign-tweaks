@@ -34,8 +34,11 @@ struct SignierenApp: App {
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
-        WindowGroup { ContentView().preferredColorScheme(.dark) }
-            .onChange(of: phase) { _, p in if p == .active { Task { await Self.endStaleActivities() } } }
+        WindowGroup { ContentView().preferredColorScheme(.dark).modifier(AppLock()) }
+            .onChange(of: phase) { _, p in
+                if p == .active { Task { await Self.endStaleActivities() } }
+                if p == .background { Background.schedule() }
+            }
     }
 }
 
@@ -54,6 +57,12 @@ struct SignierenShortcuts: AppShortcutsProvider {
                     shortTitle: "App installieren", systemImageName: "arrow.down.app")
         AppShortcut(intent: NewsIntent(), phrases: ["Was gibt's Neues bei \(.applicationName)", "Neuigkeiten von \(.applicationName)"],
                     shortTitle: "Was gibt's Neues", systemImageName: "newspaper")
+        AppShortcut(intent: ProfileStatusIntent(), phrases: ["Profil-Status in \(.applicationName)", "Wie lange gilt das Profil in \(.applicationName)"],
+                    shortTitle: "Profil-Status", systemImageName: "checkmark.seal")
+        AppShortcut(intent: AddSourceIntent(), phrases: ["Quelle hinzufügen in \(.applicationName)"],
+                    shortTitle: "Quelle hinzufügen", systemImageName: "plus.magnifyingglass")
+        AppShortcut(intent: ShowAppIntent(), phrases: ["Öffne \(\.$app) in \(.applicationName)"],
+                    shortTitle: "App öffnen", systemImageName: "square.grid.2x2")
     }
 }
 
@@ -62,6 +71,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        Background.register()
         let install = UNNotificationAction(identifier: "INSTALL", title: "Installieren", options: [.foreground])
         center.setNotificationCategories([UNNotificationCategory(identifier: "UPDATE", actions: [install], intentIdentifiers: [])])
         Task {

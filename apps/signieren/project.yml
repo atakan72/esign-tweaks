@@ -34,6 +34,12 @@ targets:
         UILaunchScreen: { UIColorName: "" }
         UIUserInterfaceStyle: Dark
         NSLocationWhenInUseUsageDescription: "Für das Wetter im Widget."
+        NSFaceIDUsageDescription: "Zum Entsperren von Signieren."
+        CFBundleURLTypes:
+          - { CFBundleURLName: com.atakan.signieren, CFBundleURLSchemes: [signieren] }
+        LSApplicationQueriesSchemes: [tailscale]
+        BGTaskSchedulerPermittedIdentifiers: [com.atakan.signieren.refresh]
+        UIBackgroundModes: [fetch]
         LSSupportsOpeningDocumentsInPlace: false
         CFBundleDocumentTypes:
           - CFBundleTypeName: IPA

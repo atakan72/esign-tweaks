@@ -38,6 +38,21 @@ extension Server {
     }
 }
 
+extension Server {
+    /// POST /api/sources {add}: one German result line, and whether everything was added.
+    static func addSources(_ text: String) async throws -> (text: String, ok: Bool) {
+        struct R: Decodable { struct Bad: Decodable { var url: String; var why: String }; var bad: [Bad] }
+        struct E: Decodable { var error: String? }
+        let (code, d) = try await postJSON("/api/sources", ["add": text])
+        guard (200..<300).contains(code), let r = try? JSONDecoder().decode(R.self, from: d) else {
+            return ((try? JSONDecoder().decode(E.self, from: d))?.error ?? "Fehler \(code)", false)
+        }
+        var m = "\(text.split(whereSeparator: \.isWhitespace).count - r.bad.count) hinzugefügt"
+        if !r.bad.isEmpty { m += ", \(r.bad.count) übersprungen (" + Array(Set(r.bad.map(\.why))).sorted().joined(separator: ", ") + ")" }
+        return (m, r.bad.isEmpty)
+    }
+}
+
 /// Live Activity for a server job; the server starts and ends it by push (attributes-type "JobAttributes").
 struct JobAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
