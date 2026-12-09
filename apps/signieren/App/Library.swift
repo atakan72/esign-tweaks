@@ -55,7 +55,8 @@ extension Model {
     func finished(failed: Bool) { self.failed = failed; done += 1 }
 }
 
-private struct OptionsBody: Encodable { var name: String; var docs, minver, rm_ext, jit, boost: Bool; var ppq: Bool? }
+private struct OptionsBody: Encodable { var name: String; var docs, minver, rm_ext, jit, boost: Bool; var ppq: Bool?
+    var promotion, gamemode, noglass, rm_watch, rm_schemes, inject_ext: Bool; var style: String }
 private struct SharedLink: Identifiable { let id = UUID(); let url: URL }
 
 /// Everything the web page's app sheet has beyond tweaks/privacy: options, icon, tweak file, duplicate, rollback, share, delete.
@@ -70,6 +71,13 @@ struct OptionsSections: View {
     @State private var jit: Bool
     @State private var boost: Bool
     @State private var ppq: Bool
+    @State private var promotion: Bool
+    @State private var gamemode: Bool
+    @State private var noglass: Bool
+    @State private var rmWatch: Bool
+    @State private var rmSchemes: Bool
+    @State private var injectExt: Bool
+    @State private var style: String
     @State private var forList: [String]
     @State private var confirmPPQ = false
     @State private var photo: PhotosPickerItem?
@@ -88,6 +96,13 @@ struct OptionsSections: View {
         _jit = State(initialValue: o?.jit ?? false)
         _boost = State(initialValue: o?.boost ?? false)
         _ppq = State(initialValue: o?.ppq ?? false)
+        _promotion = State(initialValue: o?.promotion ?? false)
+        _gamemode = State(initialValue: o?.gamemode ?? false)
+        _noglass = State(initialValue: o?.noglass ?? false)
+        _rmWatch = State(initialValue: o?.rm_watch ?? false)
+        _rmSchemes = State(initialValue: o?.rm_schemes ?? false)
+        _injectExt = State(initialValue: o?.inject_ext ?? false)
+        _style = State(initialValue: o?.style ?? "")
         _forList = State(initialValue: app.`for` ?? [])
     }
 
@@ -112,6 +127,17 @@ struct OptionsSections: View {
                 Toggle("Erweiterungen entfernen", isOn: $rmExt)
                 if model.state?.status.jit == true { Toggle("JIT erlauben (für StikDebug)", isOn: $jit) }
                 if model.state?.status.boost == true { Toggle("Mehr Speicher (Emulatoren, Spiele)", isOn: $boost) }
+                Toggle("120 Hz (ProMotion)", isOn: $promotion)
+                Toggle("Spielmodus", isOn: $gamemode)
+                Toggle("Liquid Glass aus (alter Look)", isOn: $noglass)
+                Toggle("Watch-App entfernen", isOn: $rmWatch)
+                Toggle("Links in die App entfernen", isOn: $rmSchemes)
+                Toggle("Tweaks auch in Erweiterungen", isOn: $injectExt)
+                Picker("Erscheinungsbild", selection: $style) {
+                    Text("Wie System").tag("")
+                    Text("Hell").tag("Light")
+                    Text("Dunkel").tag("Dark")
+                }
                 Toggle("PPQ-Schutz (Bundle-ID tarnen)", isOn: $ppq)
                 if let b = app.device_bundle, !b.isEmpty { Text(b).font(.caption).foregroundStyle(.secondary) }
                 Button("Tweak-Datei (.dylib/.deb) wählen") { pickTweak = true }
@@ -179,7 +205,8 @@ struct OptionsSections: View {
     }
 
     private func save(_ withPPQ: Bool) {
-        let b = OptionsBody(name: name, docs: docs, minver: minver, rm_ext: rmExt, jit: jit, boost: boost, ppq: withPPQ ? ppq : nil)
+        let b = OptionsBody(name: name, docs: docs, minver: minver, rm_ext: rmExt, jit: jit, boost: boost, ppq: withPPQ ? ppq : nil,
+                            promotion: promotion, gamemode: gamemode, noglass: noglass, rm_watch: rmWatch, rm_schemes: rmSchemes, inject_ext: injectExt, style: style)
         Task { await model.perform(path + "/options", b) }
     }
 

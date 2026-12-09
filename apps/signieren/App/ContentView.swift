@@ -13,7 +13,7 @@ struct Flex: Decodable {
 }
 
 struct AppItem: Decodable, Identifiable {
-    struct Opts: Decodable { var dylibs: [String]?; var name: String?; var docs, minver, rm_ext, jit, boost, ppq: Bool? }
+    struct Opts: Decodable { var dylibs: [String]?; var name: String?; var docs, minver, rm_ext, jit, boost, ppq, promotion, gamemode, noglass, rm_watch, rm_schemes, inject_ext: Bool?; var style: String? }
     var id: String
     var title: String
     var version: String
