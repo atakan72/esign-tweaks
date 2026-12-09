@@ -69,6 +69,9 @@ struct OptionsSections: View {
     @State private var rmExt: Bool
     @State private var jit: Bool
     @State private var boost: Bool
+    @State private var ppq: Bool
+    @State private var forList: [String]
+    @State private var confirmPPQ = false
     @State private var photo: PhotosPickerItem?
     @State private var pickTweak = false
     @State private var link: SharedLink?
@@ -84,6 +87,8 @@ struct OptionsSections: View {
         _rmExt = State(initialValue: o?.rm_ext ?? false)
         _jit = State(initialValue: o?.jit ?? false)
         _boost = State(initialValue: o?.boost ?? false)
+        _ppq = State(initialValue: o?.ppq ?? false)
+        _forList = State(initialValue: app.`for` ?? [])
     }
 
     private var path: String { "/api/apps/\(app.id)" }
@@ -107,6 +112,8 @@ struct OptionsSections: View {
                 Toggle("Erweiterungen entfernen", isOn: $rmExt)
                 if model.state?.status.jit == true { Toggle("JIT erlauben (für StikDebug)", isOn: $jit) }
                 if model.state?.status.boost == true { Toggle("Mehr Speicher (Emulatoren, Spiele)", isOn: $boost) }
+                Toggle("PPQ-Schutz (Bundle-ID tarnen)", isOn: $ppq)
+                if let b = app.device_bundle, !b.isEmpty { Text(b).font(.caption).foregroundStyle(.secondary) }
                 Button("Tweak-Datei (.dylib/.deb) wählen") { pickTweak = true }
                     .fileImporter(isPresented: $pickTweak, allowedContentTypes: [.data]) { r in
                         guard case .success(let u) = r else { return }
@@ -116,8 +123,25 @@ struct OptionsSections: View {
                         Task { await put("tweak", d, u.lastPathComponent) }
                     }
                 Button("Speichern & neu signieren") {
-                    let b = OptionsBody(name: name, docs: docs, minver: minver, rm_ext: rmExt, jit: jit, boost: boost)
-                    Task { await model.perform(path + "/options", b) }
+                    if ppq != (app.opts?.ppq ?? false) { confirmPPQ = true } else { save(false) }
+                }
+                .confirmationDialog("Die Bundle-ID ändert sich: Die App installiert sich als neue App, ihre Daten sind weg.", isPresented: $confirmPPQ, titleVisibility: .visible) {
+                    Button("Speichern & neu signieren", role: .destructive) { save(true) }
+                }
+            }
+            if let family = model.state?.status.family, !family.isEmpty {
+                Section("Sichtbar für Familie") {
+                    Toggle("Alle", isOn: Binding(get: { forList.isEmpty }, set: { setFor($0 ? [] : family) }))
+                    ForEach(family, id: \.self) { l in
+                        Toggle(l, isOn: Binding(
+                            get: { forList.isEmpty || forList.contains(l) },
+                            set: { on in
+                                // all on = everyone (empty); the last one stays on (empty would mean everyone)
+                                var s = Set(forList.isEmpty ? family : forList)
+                                if on { s.insert(l) } else if s.count > 1 { s.remove(l) }
+                                setFor(s.count == family.count ? [] : family.filter(s.contains))
+                            }))
+                    }
                 }
             }
             Section {
@@ -152,6 +176,16 @@ struct OptionsSections: View {
                     }
                 }
         }
+    }
+
+    private func save(_ withPPQ: Bool) {
+        let b = OptionsBody(name: name, docs: docs, minver: minver, rm_ext: rmExt, jit: jit, boost: boost, ppq: withPPQ ? ppq : nil)
+        Task { await model.perform(path + "/options", b) }
+    }
+
+    private func setFor(_ l: [String]) {
+        forList = l
+        Task { await model.perform(path + "/for", ["for": l]) }
     }
 
     private func put(_ kind: String, _ data: Data, _ file: String) async {

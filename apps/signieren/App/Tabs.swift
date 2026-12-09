@@ -214,6 +214,11 @@ struct DeviceView: View {
                     }
                 }
                 ServerSections(tick: tick)
+                if let s = model.state?.status {
+                    Section {
+                        Toggle("PPQ-Schutz für neue Apps", isOn: Binding(get: { s.ppq_default ?? false }, set: { v in Task { await model.perform("/api/settings", ["ppq": v]) } }))
+                    } header: { Text("Schutz") } footer: { Text("Hängt an die Bundle-ID jeder neuen App eine zufällige, feste Zeichenkette, damit sie keiner App-Store-App gleicht.") }
+                }
                 Section("Sicherheit") {
                     Toggle("App mit Face ID sperren", isOn: $faceID)
                 }
