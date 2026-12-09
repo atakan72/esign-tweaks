@@ -12,7 +12,7 @@ esign-server (../esign-server), Objective-C runtime hooks, no Substrate.
   app + widget + Safari blocker/dark mode. Server writes its URL into `ESServer` and signs with one explicit
   profile per bundle ID. Live Activity attributes type must stay `JobAttributes` (server push names it).
 - Tweak with a user value: catalog entry gets `"param"` (prompt text) and the source a 64-byte
-  `char PARAM[64] = "ESIGN_PARAM_PLACEHOLDER"`; the server writes the value in (only digits . , -), see fakeloc.
+  `char PARAM[64] = "ESIGN_PARAM_PLACEHOLDER"`; the server writes the value in (letters, digits . , - _), see fakeloc, lang, timelimit.
 - build-any.yml: started by the server ("Aus Quellcode bauen"), builds any public repo via scripts/build-any.sh
   (+ prepare-project.sh: XcodeGen/Tuist/CocoaPods), read-only token, artifact "ipa" only, no release write.
 - Matrix apps: IceCubes, Mlem, Wikipedia, pinned before 2026-09 (newer need a newer SDK than the runner has).
