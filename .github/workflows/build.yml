@@ -35,8 +35,23 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: "app-${{ matrix.slug }}", path: "out/${{ matrix.slug }}.*" }
 
+  own:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)" && xcodebuild -version
+      - run: brew install xcodegen
+      - run: bash scripts/build-own.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: app-signieren, path: "out/signieren.*" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshot-signieren, path: shots/, if-no-files-found: ignore }
+
   publish:
-    needs: [tweaks, apps]
+    needs: [tweaks, apps, own]
     if: ${{ !cancelled() && needs.tweaks.result == 'success' }}   # a failing app build must not block tweaks
     runs-on: ubuntu-latest
     permissions:
@@ -44,7 +59,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { path: out, merge-multiple: true }
+        with: { path: out, merge-multiple: true, pattern: "{tweaks,app-*}" }
       - run: python3 scripts/make_index.py
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: |
