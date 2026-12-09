@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import UIKit
 
 /// An app of the server library, addressable by name ("Installiere Mastodon mit Signieren").
 struct LibraryApp: AppEntity {
@@ -39,8 +40,12 @@ struct InstallAppIntent: AppIntent {
     static let title: LocalizedStringResource = "App installieren"
     @Parameter(title: "App") var app: LibraryApp
 
-    func perform() async throws -> some IntentResult & OpensIntent {
+    static let openAppWhenRun = true  // OpenURLIntent needs iOS 18, the target is 17.2
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
         guard let u = URL(string: app.install) else { throw URLError(.badURL) }
-        return .result(opensIntent: OpenURLIntent(u))
+        await UIApplication.shared.open(u)
+        return .result()
     }
 }
