@@ -7,6 +7,7 @@ import WidgetKit
 struct SignierenWidgets: WidgetBundle {
     var body: some Widget {
         StatusWidget()
+        LockWidget()
         JobLiveActivity()
         if #available(iOS 18, *) { ResignControl() }
     }
@@ -52,6 +53,42 @@ struct StatusWidget: Widget {
         .configurationDisplayName("Signieren")
         .description("Profil, Apps, Updates und Wetter.")
         .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}
+
+struct LockWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "lock", provider: Provider()) { e in
+            LockView(info: e.info).containerBackground(.clear, for: .widget)
+        }
+        .configurationDisplayName("Signieren Sperrbildschirm")
+        .description("Profil-Tage, Apps und Updates.")
+        .supportedFamilies([.accessoryCircular, .accessoryRectangular, .accessoryInline])
+    }
+}
+
+struct LockView: View {
+    var info: WidgetInfo?
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        let days = info?.days ?? 0
+        switch family {
+        case .accessoryCircular:
+            Gauge(value: Double(min(max(days, 0), 365)), in: 0...365) {
+                Image(systemName: "signature")
+            } currentValueLabel: {
+                Text(info?.days.map { "\($0)" } ?? "–")
+            }.gaugeStyle(.accessoryCircular)
+        case .accessoryRectangular:
+            VStack(alignment: .leading) {
+                Text("\(info?.days.map { "\($0)" } ?? "–") Tage Profil").font(.headline)
+                Text("\(info?.apps ?? 0) Apps · \(info?.updates ?? 0) Updates")
+                if let r = info?.running.first { Text("läuft: \(r)").lineLimit(1) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        default:
+            Text("Profil \(info?.days.map { "\($0)" } ?? "–") T · \(info?.updates ?? 0) Updates")
+        }
     }
 }
 

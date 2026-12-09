@@ -1,9 +1,12 @@
 import ActivityKit
+import AppIntents
 import CoreLocation
 import SwiftUI
+import UserNotifications
 
 @main
 struct SignierenApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     private let location = CLLocationManager()
 
     init() {
@@ -25,105 +28,61 @@ extension Data {
     var hex: String { map { String(format: "%02x", $0) }.joined() }
 }
 
-struct AppItem: Decodable, Identifiable {
-    var id: String
-    var title: String
-    var version: String
-    var icon: String
-    var install: String
-    var update: Bool
-}
-
-struct Job: Decodable, Identifiable {
-    var id: String
-    var title: String
-    var state: String
-}
-
-struct State: Decodable {
-    struct Status: Decodable { var days: Int?; var expires: String }
-    var apps: [AppItem]
-    var status: Status
-}
-
-@MainActor
-final class Model: ObservableObject {
-    @Published var state: State?
-    @Published var jobs: [Job] = []
-    @Published var error: String?
-
-    func load() async {
-        guard Server.base != nil else { error = "Diese App muss über deinen Signier-Server installiert werden."; return }
-        do {
-            state = try await Server.get("/api/state", as: State.self)
-            jobs = try await Server.get("/api/jobs", as: [Job].self)
-            error = nil
-        } catch {
-            self.error = "Server nicht erreichbar. Ist Tailscale an?"
-        }
-    }
-
-    func run(_ path: String) async {
-        _ = try? await Server.post(path)
-        repeat {
-            await load()
-            try? await Task.sleep(for: .seconds(2))
-        } while jobs.contains { $0.state == "läuft" }
+/// Siri / Shortcuts / Spotlight entries without any setup.
+struct SignierenShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: CheckUpdatesIntent(), phrases: ["Suche Updates mit \(.applicationName)", "Updates suchen mit \(.applicationName)"],
+                    shortTitle: "Updates suchen", systemImageName: "arrow.triangle.2.circlepath")
+        AppShortcut(intent: ResignAllIntent(), phrases: ["Signiere alles neu mit \(.applicationName)", "Alles neu signieren mit \(.applicationName)"],
+                    shortTitle: "Alles neu signieren", systemImageName: "signature")
     }
 }
 
-struct ContentView: View {
-    @StateObject private var m = Model()
-    @Environment(\.openURL) private var openURL
-    private let grid = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Apps").font(.largeTitle.bold())
-                    Spacer()
-                    Text("\(m.state?.apps.count ?? 0) Apps").foregroundStyle(.secondary)
-                }
-                if let e = m.error { Text(e).padding().frame(maxWidth: .infinity, alignment: .leading).background(.red.opacity(0.18), in: .rect(cornerRadius: 14)) }
-                if let d = m.state?.status.days, d <= 30 {
-                    Text("Profil läuft in \(d) Tagen ab (\(m.state!.status.expires)).").padding()
-                        .frame(maxWidth: .infinity, alignment: .leading).background(.orange.opacity(0.2), in: .rect(cornerRadius: 14))
-                }
-                HStack {
-                    Button("Updates suchen") { Task { await m.run("/api/updates") } }
-                    Button("Alle neu signieren") { Task { await m.run("/api/resign-all") } }
-                }.buttonStyle(.bordered).tint(.white)
-                ForEach(m.jobs) { j in
-                    Label("\(j.title): \(j.state)", systemImage: j.state == "läuft" ? "arrow.triangle.2.circlepath" : "checkmark.circle")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                LazyVGrid(columns: grid, spacing: 12) {
-                    ForEach(m.state?.apps ?? []) { a in tile(a) }
-                }
-                Text("Safari: Einstellungen › Apps › Safari › Erweiterungen › Tracker-Blocker / Dunkelmodus einschalten.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                Link("Apple Weather", destination: URL(string: "https://weatherkit.apple.com/legal-attribution.html")!)
-                    .font(.footnote).foregroundStyle(.secondary)
-            }.padding()
-        }
-        .background(Color(red: 0.043, green: 0.043, blue: 0.047))
-        .refreshable { await m.load() }
-        .task { await m.load() }
-    }
-
-    private func tile(_ a: AppItem) -> some View {
-        VStack(spacing: 8) {
-            AsyncImage(url: a.icon.isEmpty ? nil : URL(string: a.icon, relativeTo: Server.base)) { img in img.resizable() } placeholder: {
-                Text(String(a.title.prefix(1))).font(.title.bold()).frame(maxWidth: .infinity, maxHeight: .infinity).background(.gray.opacity(0.3))
+/// Native push (category UPDATE, payload key "install") and home screen quick actions.
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        let install = UNNotificationAction(identifier: "INSTALL", title: "Installieren", options: [.foreground])
+        center.setNotificationCategories([UNNotificationCategory(identifier: "UPDATE", actions: [install], intentIdentifiers: [])])
+        Task {
+            if (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) == true {
+                await MainActor.run { application.registerForRemoteNotifications() }
             }
-            .frame(width: 64, height: 64).clipShape(.rect(cornerRadius: 15))
-            Text(a.title).font(.headline).lineLimit(1)
-            Text(a.update ? "Update \(a.version)" : a.version).font(.caption).foregroundStyle(a.update ? .green : .secondary)
-            Button("Installieren") { if let u = URL(string: a.install) { openURL(u) } }
-                .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(.black).controlSize(.small)
         }
-        .padding(14).frame(maxWidth: .infinity)
-        .background(Color(red: 0.11, green: 0.11, blue: 0.118), in: .rect(cornerRadius: 22))
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        Task { try? await Server.post("/api/apns", ["token": deviceToken.hex]) }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        // default tap and the "Installieren" action both open the install link
+        if let s = response.notification.request.content.userInfo["install"] as? String, let u = URL(string: s) {
+            await MainActor.run { UIApplication.shared.open(u) }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
+    func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        if let item = options.shortcutItem { Self.quickAction(item) }  // cold start
+        let c = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        c.delegateClass = SceneDelegate.self
+        return c
+    }
+
+    static func quickAction(_ item: UIApplicationShortcutItem) {
+        Task { try? await Server.post(item.type == "updates" ? "/api/updates" : "/api/resign-all") }
+    }
+}
+
+final class SceneDelegate: NSObject, UIWindowSceneDelegate {
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
+        AppDelegate.quickAction(shortcutItem)
+        completionHandler(true)
     }
 }
