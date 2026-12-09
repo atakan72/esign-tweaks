@@ -17,6 +17,9 @@ jobs:
         with: { name: tweaks, path: out/ }
 
   apps:
+    # off: IceCubes at this sha needs a newer iOS SDK than the runner's Xcode 26.3 (2026-12-09); NetNewsWire needs its
+    # own API keys. Re-enable by removing this line once a matrix app builds.
+    if: ${{ false }}
     runs-on: macos-15
     strategy:
       fail-fast: false
