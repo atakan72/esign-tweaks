@@ -234,8 +234,13 @@ final class LocalInstaller {
         }
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_local_identity(tls.securityProtocolOptions, sec)
-        let l = try NWListener(using: NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
+        // Loopback only (127.0.0.1): other devices on the Wi-Fi cannot reach it; *.backloop.dev resolves to 127.0.0.1, so the TLS host still works.
+        let params = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        params.requiredInterfaceType = .loopback
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let l = try NWListener(using: params)
         listener = l
+        let token = UUID().uuidString
         let port: UInt16 = try await withCheckedThrowingContinuation { cont in
             var done = false
             l.stateUpdateHandler = { st in
@@ -246,12 +251,12 @@ final class LocalInstaller {
                 default: break
                 }
             }
-            l.newConnectionHandler = { [weak self] c in self?.serve(c, r, host: host, port: l.port?.rawValue ?? 0) }
+            l.newConnectionHandler = { [weak self] c in self?.serve(c, r, host: host, port: l.port?.rawValue ?? 0, token: token) }
             l.start(queue: queue)
         }
         background = await MainActor.run { UIApplication.shared.beginBackgroundTask { [weak self] in self?.stop() } }
         Task { try? await Task.sleep(for: .seconds(600)); if listener === l { stop() } }
-        guard let url = URL(string: "itms-services://?action=download-manifest&url=https://\(host):\(port)/manifest.plist") else { return }
+        guard let url = URL(string: "itms-services://?action=download-manifest&url=https://\(host):\(port)/\(token)/manifest.plist") else { return }
         await MainActor.run { UIApplication.shared.open(url) }
     }
 
@@ -264,30 +269,40 @@ final class LocalInstaller {
         if b != .invalid { DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(b) } }
     }
 
-    private nonisolated func serve(_ c: NWConnection, _ r: OfflineSigner.Result, host: String, port: UInt16) {
+    private static func isLoopback(_ e: NWEndpoint?) -> Bool {
+        guard case .hostPort(let h, _)? = e else { return false }
+        switch h {
+        case .ipv4(let a): return a.isLoopback
+        case .ipv6(let a): return a.isLoopback
+        default: return false
+        }
+    }
+
+    private func serve(_ c: NWConnection, _ r: OfflineSigner.Result, host: String, port: UInt16, token: String) {
+        guard Self.isLoopback(c.endpoint) else { c.cancel(); return }
         c.start(queue: queue)
         c.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
             let path = data.flatMap { String(data: $0, encoding: .utf8) }?.split(separator: " ").dropFirst().first.map(String.init) ?? ""
             switch path {
-            case "/manifest.plist":
+            case "/\(token)/manifest.plist":
                 let item: [String: Any] = [
-                    "assets": [["kind": "software-package", "url": "https://\(host):\(port)/app.ipa"]],
+                    "assets": [["kind": "software-package", "url": "https://\(host):\(port)/\(token)/app.ipa"]],
                     "metadata": ["bundle-identifier": r.bundle, "bundle-version": r.version, "kind": "software", "title": r.name],
                 ]
                 let plist = (try? PropertyListSerialization.data(fromPropertyList: ["items": [item]], format: .xml, options: 0)) ?? Data()
                 Self.reply(c, 200, "text/xml", plist)
-            case "/app.ipa":
-                Self.reply(c, 200, "application/octet-stream", (try? Data(contentsOf: r.ipa, options: .mappedIfSafe)) ?? Data())
+            case "/\(token)/app.ipa":
+                Self.reply(c, 200, "application/octet-stream", (try? Data(contentsOf: r.ipa, options: .mappedIfSafe)) ?? Data()) { self.stop() }  // one-time
             default:
                 Self.reply(c, 404, "text/plain", Data())
             }
         }
     }
 
-    private nonisolated static func reply(_ c: NWConnection, _ code: Int, _ type: String, _ body: Data) {
+    private static func reply(_ c: NWConnection, _ code: Int, _ type: String, _ body: Data, then: @escaping () -> Void = {}) {
         let head = "HTTP/1.1 \(code) OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         c.send(content: Data(head.utf8), contentContext: .defaultStream, isComplete: false, completion: .contentProcessed { _ in })
-        c.send(content: body, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in c.cancel() })
+        c.send(content: body, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in c.cancel(); then() })
     }
 
     // PEM helpers: every block of one type as DER

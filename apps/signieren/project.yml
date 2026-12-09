@@ -10,8 +10,8 @@ settings:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
 packages:
-  Zsign: { url: "https://github.com/khcrysalis/Zsign-Package", branch: package }  # MIT; branch pin because the package uses unsafeFlags
-  Zip: { url: "https://github.com/marmelroy/Zip", from: "2.1.2" }  # MIT
+  Zsign: { url: "https://github.com/khcrysalis/Zsign-Package", revision: c4ba9da4283031c07efa03bce42c4b8602d22e73 }  # MIT; tip of branch "package"; a revision pin is needed because the package uses unsafeFlags
+  Zip: { url: "https://github.com/marmelroy/Zip", exactVersion: "2.1.2" }  # MIT
 targets:
   Signieren:
     type: application
