@@ -19,5 +19,9 @@
  {"id": "fps", "name": "FPS- und Speicheranzeige", "description": "Kleine Anzeige oben rechts mit Bildrate und Arbeitsspeicher."},
  {"id": "timelimit", "name": "Zeitlimit pro Tag", "description": "Nach der eingestellten Zeit sperrt sich die App bis Mitternacht („Noch 5 Minuten“ möglich).", "param": "Minuten pro Tag, z. B. 30"},
  {"id": "offline", "name": "Offline-Modus", "description": "Sperrt die normalen Web-Anfragen der App (damit die meisten Werbe- und Tracking-Aufrufe). Webseiten in der App und eigene Netzwerkverbindungen sind nicht abgedeckt."},
- {"id": "cleancache", "name": "Cache per Schütteln leeren", "description": "iPhone schütteln: Zwischenspeicher der App wird gelöscht, Logins bleiben."}
+ {"id": "cleancache", "name": "Cache per Schütteln leeren", "description": "iPhone schütteln: Zwischenspeicher der App wird gelöscht, Logins bleiben."},
+ {"id": "oledkeyboard", "name": "OLED-Tastatur", "description": "Textfelder zeigen die dunkle Tastatur. Nur das dunkle Erscheinungsbild des Systems, kein reines Schwarz; Webseiten-Eingaben sind nicht abgedeckt."},
+ {"id": "keychainfix", "name": "Schlüsselbund-Fix (Anmeldung bleibt)", "description": "Setzt die Schlüsselbund-Gruppe der App auf die tatsächliche Gruppe der neu signierten App, damit Logins gespeichert werden. Teilen mit anderen Apps der alten Gruppe geht nicht; nicht zusammen mit Sideload-Fix nötig."},
+ {"id": "pickerfix", "name": "Dateiauswahl-Fix", "description": "Dateien aus der Dateiauswahl werden in den App-Zwischenordner kopiert, damit die App sie lesen kann. Große Dateien brauchen kurz länger; Ordner werden mitkopiert."},
+ {"id": "appbackup", "name": "App-Daten sichern/wiederherstellen", "description": "Mit drei Fingern eine Sekunde drücken: Dokumente und Einstellungen der App in eine .esbak-Datei sichern (eigenes Format, kein ZIP) oder daraus wiederherstellen, danach App neu starten. Keine Schlüsselbund- oder Datenbank-Sperrdaten, Einstellungen können vom System überschrieben werden."}
 ]

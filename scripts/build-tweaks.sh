@@ -16,7 +16,7 @@ for dir in tweaks/*/; do
   id=$(basename "$dir")
   [ "$id" = flex ] && continue
   extra=()
-  [ "$id" = sideloadfix ] && extra=(-Ivendor/fishhook vendor/fishhook/fishhook.c)
+  { [ "$id" = sideloadfix ] || [ "$id" = keychainfix ]; } && extra=(-Ivendor/fishhook vendor/fishhook/fishhook.c)
   echo "== $id"
   "${CC[@]}" "${FW[@]}" -install_name "@executable_path/$id.dylib" -o "out/$id.dylib" "$dir/Tweak.m" ${extra[@]+"${extra[@]}"}  # bash 3.2: empty array + set -u
 done
