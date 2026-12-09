@@ -55,7 +55,7 @@ extension Model {
     func finished(failed: Bool) { self.failed = failed; done += 1 }
 }
 
-private struct OptionsBody: Encodable { var name: String; var docs, minver, rm_ext, jit, boost: Bool }
+private struct OptionsBody: Encodable { var name: String; var docs, minver, rm_ext, jit, boost: Bool; var ppq: Bool? }
 private struct SharedLink: Identifiable { let id = UUID(); let url: URL }
 
 /// Everything the web page's app sheet has beyond tweaks/privacy: options, icon, tweak file, duplicate, rollback, share, delete.

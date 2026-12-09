@@ -13,7 +13,7 @@ struct Flex: Decodable {
 }
 
 struct AppItem: Decodable, Identifiable {
-    struct Opts: Decodable { var dylibs: [String]?; var name: String?; var docs, minver, rm_ext, jit, boost: Bool? }
+    struct Opts: Decodable { var dylibs: [String]?; var name: String?; var docs, minver, rm_ext, jit, boost, ppq: Bool? }
     var id: String
     var title: String
     var version: String
@@ -29,6 +29,9 @@ struct AppItem: Decodable, Identifiable {
     var pause: Bool?
     var notes: String?
     var size: Int?
+    var ppq: String?
+    var device_bundle: String?
+    var `for`: [String]?
 }
 
 struct Job: Decodable, Identifiable {
@@ -43,6 +46,7 @@ struct ServerState: Decodable {
     struct Status: Decodable {
         var days: Int?; var expires: String?; var team: String?; var profile: String?; var devices: Int?
         var auto: Bool?; var jit: Bool?; var boost: Bool?; var udids: [String]?
+        var family: [String]?; var ppq_default: Bool?
     }
     var apps: [AppItem]
     var status: Status
