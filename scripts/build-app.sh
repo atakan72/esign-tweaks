@@ -1,0 +1,25 @@
+#!/bin/bash
+# build-app.sh <slug> <git-url> <project-or-workspace> <scheme>: unsigned Release build -> out/<slug>.ipa + out/<slug>.json
+set -euo pipefail
+slug=$1 url=$2 proj=$3 scheme=$4
+root=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$root/out" "$root/build"
+git clone --depth 1 --recurse-submodules "$url" "$root/build/$slug"
+cd "$root/build/$slug"
+kind=-project; [[ "$proj" == *.xcworkspace ]] && kind=-workspace
+xcodebuild $kind "$proj" -scheme "$scheme" -configuration Release -sdk iphoneos -destination generic/platform=iOS \
+  -derivedDataPath "$root/build/dd-$slug" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+  build | tail -n 30
+app=$(find "$root/build/dd-$slug/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' | head -n 1)
+[ -n "$app" ] || { echo "no .app built"; exit 1; }
+rm -rf "$root/build/pay-$slug" && mkdir -p "$root/build/pay-$slug/Payload"
+cp -R "$app" "$root/build/pay-$slug/Payload/"
+(cd "$root/build/pay-$slug" && zip -qry "$root/out/$slug.ipa" Payload)
+python3 - "$app/Info.plist" "$slug" "$url" > "$root/out/$slug.json" <<'EOF'
+import json, plistlib, sys
+p = plistlib.load(open(sys.argv[1], "rb"))
+print(json.dumps({"slug": sys.argv[2], "repo": sys.argv[3], "bundle": p["CFBundleIdentifier"],
+                  "name": p.get("CFBundleDisplayName") or p.get("CFBundleName"),
+                  "version": p.get("CFBundleShortVersionString", "1.0")}))
+EOF
+cat "$root/out/$slug.json"

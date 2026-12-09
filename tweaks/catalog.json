@@ -1,0 +1,10 @@
+[
+ {"id": "sideloadfix", "name": "Sideload-Fix", "description": "Behebt verlorene Anmeldungen (Schlüsselbund) und Abstürze wegen fehlender App-Gruppen nach dem Signieren."},
+ {"id": "flex", "name": "FLEX-Inspektor", "description": "Mit drei Fingern lange drücken: Netzwerk, Dateien, Ansichten und Einstellungen der App untersuchen."},
+ {"id": "darkmode", "name": "Dunkelmodus erzwingen", "description": "Die App nutzt immer das dunkle Erscheinungsbild."},
+ {"id": "noreview", "name": "Kein Bewertungs-Popup", "description": "„Bewerte diese App“ erscheint nie."},
+ {"id": "fastanim", "name": "Schnellere Animationen", "description": "Alle Animationen laufen doppelt so schnell."},
+ {"id": "bigfont", "name": "Größere Schrift", "description": "Systemschrift 15 % größer, auch ohne Einstellung in der App."},
+ {"id": "trackerblock", "name": "Tracker-Blocker", "description": "Sperrt bekannte Werbe- und Tracking-Server in der App."},
+ {"id": "netlog", "name": "Netzwerk-Log", "description": "Zeigt auf der Signierseite, mit welchen Servern die App spricht."}
+]

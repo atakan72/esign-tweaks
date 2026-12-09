@@ -1,0 +1,47 @@
+name: build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+  schedule:
+    - cron: "17 3 * * 1"   # weekly: rebuild apps from their latest source
+permissions:
+  contents: write
+
+jobs:
+  tweaks:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/build-tweaks.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: tweaks, path: out/ }
+
+  apps:
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { slug: icecubes, url: "https://github.com/Dimillian/IceCubesApp", proj: IceCubesApp.xcodeproj, scheme: IceCubesApp }
+          - { slug: netnewswire, url: "https://github.com/Ranchero-Software/NetNewsWire", proj: NetNewsWire.xcodeproj, scheme: NetNewsWire-iOS }
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/build-app.sh "${{ matrix.slug }}" "${{ matrix.url }}" "${{ matrix.proj }}" "${{ matrix.scheme }}"
+      - uses: actions/upload-artifact@v4
+        with: { name: "app-${{ matrix.slug }}", path: "out/${{ matrix.slug }}.*" }
+
+  publish:
+    needs: [tweaks, apps]
+    if: ${{ !cancelled() && needs.tweaks.result == 'success' }}   # a failing app build must not block tweaks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - run: python3 scripts/make_index.py
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "latest" --notes "Automatisch gebaut."
+          gh release upload latest out/*.dylib out/*.ipa out/tweaks.json out/apps.json --clobber 2>/dev/null \
+            || gh release upload latest out/*.dylib out/tweaks.json out/apps.json --clobber
