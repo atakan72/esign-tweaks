@@ -24,11 +24,18 @@ jobs:
       matrix:   # upstream pinned to reviewed commits; bump sha to update an app
         include:
           - { slug: icecubes, url: "https://github.com/Dimillian/IceCubesApp", sha: b2db3033fbf67a97b54d25d6dac2df8a029b26b1, proj: IceCubesApp.xcodeproj, scheme: IceCubesApp }
+          - { slug: swiftfin, url: "https://github.com/jellyfin/Swiftfin", sha: decb9e1c39871f5abd80ec881793835aa00719bc, proj: Swiftfin.xcodeproj, scheme: Swiftfin }
+          - { slug: mlem, url: "https://github.com/mlemgroup/mlem", sha: 0d0301f88182541ea960f86483d6f03434d0bb7f, proj: Mlem.xcodeproj, scheme: Mlem }
+          - { slug: wikipedia, url: "https://github.com/wikimedia/wikipedia-ios", sha: fd6d9b1abf3d8d9dac96832990a12b39829b346c, proj: Wikipedia.xcodeproj, scheme: Wikipedia }
+          - { slug: kiwix, url: "https://github.com/kiwix/kiwix-apple", sha: 28e6a7d28a91d46dfeb868090b7c932c38bffdbe, proj: Kiwix.xcodeproj, scheme: Kiwix }
+          - { slug: provenance, url: "https://github.com/Provenance-Emu/Provenance", sha: a1833ca5d429b3015184cab943b2ce86cee2bb77, proj: Provenance.xcodeproj, scheme: Provenance-Lite }
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - name: newest Xcode
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)" && xcodebuild -version
+      - if: matrix.slug == 'kiwix'
+        run: brew install xcodegen
       - run: bash scripts/build-app.sh "${{ matrix.slug }}" "${{ matrix.url }}" "${{ matrix.sha }}" "${{ matrix.proj }}" "${{ matrix.scheme }}"
       - uses: actions/upload-artifact@v4
         with: { name: "app-${{ matrix.slug }}", path: "out/${{ matrix.slug }}.*" }

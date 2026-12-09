@@ -8,6 +8,7 @@ git init -q "$root/build/$slug"
 cd "$root/build/$slug"
 git fetch -q --depth 1 "$url" "$sha" && git checkout -q FETCH_HEAD
 git submodule update -q --init --recursive --depth 1
+[ -e "$proj" ] || [ ! -f project.yml ] || xcodegen generate --quiet   # XcodeGen projects (kiwix)
 kind=-project; [[ "$proj" == *.xcworkspace ]] && kind=-workspace
 xcodebuild $kind "$proj" -scheme "$scheme" -configuration Release -sdk iphoneos -destination generic/platform=iOS \
   -derivedDataPath "$root/build/dd-$slug" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
