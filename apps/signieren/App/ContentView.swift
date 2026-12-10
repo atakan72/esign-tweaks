@@ -24,6 +24,7 @@ struct AppItem: Decodable, Identifiable {
     var update: Bool
     var opts: Opts?
     var t: Double?
+    var u: Double?  // last signed, unix secs
     var orig: String?
     var resignable: Bool?
     var prev: String?
@@ -248,7 +249,11 @@ struct AppsTab: View {
     private var apps: [AppItem] {
         let q = query.trimmingCharacters(in: .whitespaces)
         let a = (m.state?.apps ?? []).filter { q.isEmpty || $0.title.localizedCaseInsensitiveContains(q) }
-        return sort == "az" ? a.sorted { $0.title.localizedCompare($1.title) == .orderedAscending } : a.sorted { ($0.t ?? 0) > ($1.t ?? 0) }
+        switch sort {
+        case "az": return a.sorted { $0.title.localizedCompare($1.title) == .orderedAscending }
+        case "upd": return a.sorted { ($0.u ?? $0.t ?? 0) > ($1.u ?? $1.t ?? 0) }
+        default: return a.sorted { ($0.t ?? 0) > ($1.t ?? 0) }
+        }
     }
 
     var body: some View {
@@ -298,9 +303,10 @@ struct AppsTab: View {
                     Menu {
                         Picker("Sortierung", selection: $sort) {
                             Text("Neueste").tag("new")
+                            Text("Aktualisiert").tag("upd")
                             Text("A–Z").tag("az")
                         }
-                    } label: { Image(systemName: "arrow.up.arrow.down") }
+                    } label: { Label("Sortieren: \(["new": "Neueste", "upd": "Aktualisiert", "az": "A–Z"][sort] ?? "Neueste")", systemImage: "arrow.up.arrow.down").labelStyle(.titleAndIcon) }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { Task { await m.run("/api/updates") } } label: { Image(systemName: "arrow.triangle.2.circlepath") }
