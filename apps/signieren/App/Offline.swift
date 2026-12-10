@@ -17,9 +17,10 @@ struct OfflineError: LocalizedError {
 // MARK: Keychain (key, cert, profile never leave it except as temp files during signing)
 
 enum OfflineKit {
-    struct Kit: Decodable { var key, cert, profile, expires: String }
+    struct TLS: Decodable { var host, cert, key: String }
+    struct Kit: Decodable { var key, cert, profile, expires: String; var tls: TLS? }
 
-    private static let names = ["key", "cert", "profile", "expires"]
+    private static let names = ["key", "cert", "profile", "expires", "tls_host", "tls_cert", "tls_key"]
 
     private static func query(_ name: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "offline-kit",
