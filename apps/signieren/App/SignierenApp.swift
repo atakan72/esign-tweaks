@@ -73,7 +73,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         center.delegate = self
         Background.register()
         let install = UNNotificationAction(identifier: "INSTALL", title: "Installieren", options: [.foreground])
-        center.setNotificationCategories([UNNotificationCategory(identifier: "UPDATE", actions: [install], intentIdentifiers: [])])
+        center.setNotificationCategories([UNNotificationCategory(identifier: "UPDATE", actions: [install], intentIdentifiers: []),
+                                          UNNotificationCategory(identifier: "OFFLINE_UPDATE", actions: [install], intentIdentifiers: [])])
         Task {
             if (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) == true {
                 await MainActor.run { application.registerForRemoteNotifications() }
@@ -87,6 +88,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        if let id = response.notification.request.content.userInfo["offlineUpdate"] as? String {  // offline update: sign on the device
+            await MainActor.run {
+                Offline.pendingUpdate = id
+                NotificationCenter.default.post(name: Offline.updateNotification, object: nil)
+            }
+            return
+        }
         // default tap and the "Installieren" action both open the install link
         if let s = response.notification.request.content.userInfo["install"] as? String, let u = URL(string: s) {
             await MainActor.run { UIApplication.shared.open(u) }

@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 // MARK: Quellen
 
-struct SourceApp: Decodable, Identifiable {
+struct SourceApp: Codable, Identifiable {
     var name: String
     var bundle: String
     var dev: String?
@@ -11,10 +11,11 @@ struct SourceApp: Decodable, Identifiable {
     var icon: String?
     var version: String?
     var size: Double?
+    var url: String?
     var id: String { bundle }
 }
 
-struct Source: Decodable, Identifiable {
+struct Source: Codable, Identifiable {
     var url: String
     var name: String
     var apps: [SourceApp]
@@ -22,7 +23,7 @@ struct Source: Decodable, Identifiable {
     var id: String { url }
 }
 
-struct SourcesResponse: Decodable { var sources: [Source]; var urls: [String] }
+struct SourcesResponse: Codable { var sources: [Source]; var urls: [String] }
 
 struct SourcesView: View {
     @ObservedObject var model: Model
@@ -47,6 +48,13 @@ struct SourcesView: View {
     var body: some View {
         NavigationStack {
             List {
+                OfflineHint(model: model)
+                if let u = model.uploadText {
+                    VStack(alignment: .leading) {
+                        Text(u)
+                        if let p = model.progress, p < 1 { ProgressView(value: p) } else if model.progress != nil { ProgressView() }
+                    }
+                }
                 JobRows(jobs: model.jobs)
                 Section {
                     Picker("Quelle", selection: $chip) {
@@ -113,14 +121,21 @@ struct SourcesView: View {
     private func reload(_ refresh: Bool) async {
         loading = true
         defer { loading = false }
-        do { data = try await Server.get("/api/sources" + (refresh ? "?refresh" : ""), as: SourcesResponse.self) }
-        catch { model.msg = "Quellen konnten nicht geladen werden." }
+        if await Server.reachable() {
+            do { data = try await Server.get("/api/sources" + (refresh ? "?refresh" : ""), as: SourcesResponse.self); data.map(OfflineSources.cache); return }
+            catch {}
+        }
+        // offline: the cached list, or the sources read directly from the phone
+        if !refresh, let c = OfflineSources.cached() { data = c; return }
+        if let lib = OfflineLibrary.load() { data = await OfflineSources.browse(lib) }
+        if data == nil || data?.sources.allSatisfy({ $0.apps.isEmpty }) == true { data = OfflineSources.cached() ?? data }
+        if data == nil { model.msg = "Quellen konnten nicht geladen werden." }
     }
 
     private func install(_ s: Source, _ a: SourceApp) {
         busy.insert(a.bundle)
         Task {
-            await model.perform("/api/source-install", ["source": s.url, "bundle": a.bundle, "name": a.name])
+            await model.installSource(s, a)
             busy.remove(a.bundle)
         }
     }
@@ -147,6 +162,7 @@ struct UploadView: View {
     var body: some View {
         NavigationStack {
             List {
+                OfflineHint(model: model)
                 if let u = model.uploadText {
                     VStack(alignment: .leading) {
                         Text(u)
@@ -162,7 +178,7 @@ struct UploadView: View {
                     PasteRow(text: $link)
                     Button("Laden") {
                         let u = link.trimmingCharacters(in: .whitespacesAndNewlines)
-                        Task { if await model.perform("/api/fetch", ["url": u]) != nil { link = "" } }
+                        Task { await model.fetchLink(u); link = "" }
                     }.disabled(link.trimmingCharacters(in: .whitespaces).isEmpty)
                 } header: { Text("Oder per Link") } footer: { Text("Der Server lädt die Datei selbst, das spart das Hochladen vom Handy.") }
                 Section {

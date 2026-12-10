@@ -1,0 +1,423 @@
+import SwiftUI
+import UserNotifications
+
+// Transparent offline mode: when the server cannot be reached, the existing buttons sign on the iPhone.
+
+// MARK: library snapshot from GET /api/offline-kit (Application Support; the key itself stays in the Keychain)
+
+struct OfflineLibrary: Codable {
+    struct Src: Codable { var url: String; var bundle: String; var version: String? }
+    struct App: Codable, Identifiable {
+        var id: String
+        var title: String
+        var version: String?
+        var orig_bundle: String
+        var target_bundle: String
+        var source: Src?
+        var opts: OfflineOpts?
+        var explicit: [String]?
+        var dylibs: [String: String]?
+        var icon: String?
+    }
+    var apps: [App]
+    var profiles: [String: String]?
+    var sources: [String]?
+    var gh_releases: [String: String]?
+    var defaults: [String]?
+    var ppq_default: Bool?
+
+    private static let dir: URL = {
+        var u = URL.applicationSupportDirectory.appendingPathComponent("OfflineLibrary", isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        var v = URLResourceValues(); v.isExcludedFromBackup = true
+        try? u.setResourceValues(v)
+        return u
+    }()
+    private static var file: URL { dir.appendingPathComponent("library.json") }
+
+    static func load() -> OfflineLibrary? { (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(OfflineLibrary.self, from: $0) } }
+    static func save(_ l: OfflineLibrary) { try? JSONEncoder().encode(l).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
+    static func remove() { try? FileManager.default.removeItem(at: file) }
+
+    static var pendingFile: URL { dir.appendingPathComponent("pending.json") }
+}
+
+/// Apps installed offline from a source: the server adopts them at the next contact (same PPQ suffix, so the data survives).
+struct PendingApp: Codable { var source, bundle, title: String; var ppq: String? }
+
+enum Pending {
+    static func load() -> [PendingApp] { (try? Data(contentsOf: OfflineLibrary.pendingFile)).flatMap { try? JSONDecoder().decode([PendingApp].self, from: $0) } ?? [] }
+    static func save(_ l: [PendingApp]) { try? JSONEncoder().encode(l).write(to: OfflineLibrary.pendingFile, options: .atomic) }
+    static func add(_ p: PendingApp) { save(load().filter { !($0.source == p.source && $0.bundle == p.bundle) } + [p]) }
+    static func remove(_ p: PendingApp) { save(load().filter { !($0.source == p.source && $0.bundle == p.bundle) }) }
+}
+
+// MARK: network (https only)
+
+extension Server {
+    /// Online/offline decision for one action: /api/state with a short timeout.
+    static func reachable() async -> Bool {
+        guard let base, let u = URL(string: "/api/state", relativeTo: base) else { return false }
+        var r = URLRequest(url: u, timeoutInterval: 3)
+        r.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (_, resp) = try? await URLSession.shared.data(for: r), let code = (resp as? HTTPURLResponse)?.statusCode else { return false }
+        return (200..<300).contains(code)
+    }
+}
+
+enum Net {
+    static func get(_ s: String, max: Int = 20 << 20) async throws -> Data {
+        guard let u = URL(string: s), u.scheme == "https" else { throw OfflineError("Nur https-Adressen erlaubt.") }
+        var r = URLRequest(url: u, timeoutInterval: 20)
+        r.setValue("Signieren", forHTTPHeaderField: "User-Agent")
+        let (d, resp) = try await URLSession.shared.data(for: r)
+        guard let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code), d.count <= max else { throw OfflineError("Quelle nicht erreichbar.") }
+        return d
+    }
+}
+
+/// IPA download with progress, a size cap and https-only redirects.
+final class Downloader: NSObject, URLSessionDownloadDelegate {
+    static let cap: Int64 = 4 << 30
+    private var cont: CheckedContinuation<URL, Error>?
+    private var session: URLSession?
+    private var tooBig = false
+    private let progress: (Double) -> Void
+
+    private init(_ progress: @escaping (Double) -> Void) { self.progress = progress; super.init() }
+
+    static func download(_ url: URL, progress: @escaping (Double) -> Void) async throws -> URL {
+        guard url.scheme == "https" else { throw OfflineError("Nur https-Adressen erlaubt.") }
+        let d = Downloader(progress)
+        return try await withCheckedThrowingContinuation { c in
+            d.cont = c
+            d.session = URLSession(configuration: .default, delegate: d, delegateQueue: nil)
+            d.session?.downloadTask(with: URLRequest(url: url, timeoutInterval: 60)).resume()
+        }
+    }
+
+    private func finish(_ r: Result<URL, Error>) {
+        guard let c = cont else { return }
+        cont = nil
+        session?.finishTasksAndInvalidate()
+        c.resume(with: r)
+    }
+
+    func urlSession(_ s: URLSession, downloadTask t: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten w: Int64, totalBytesExpectedToWrite e: Int64) {
+        if w > Self.cap || e > Self.cap { tooBig = true; t.cancel(); return }
+        if e > 0 { progress(Double(w) / Double(e)) }
+    }
+
+    func urlSession(_ s: URLSession, downloadTask t: URLSessionDownloadTask, didFinishDownloadingTo loc: URL) {
+        if let r = t.response as? HTTPURLResponse, !(200..<300).contains(r.statusCode) { return finish(.failure(OfflineError("Download fehlgeschlagen (\(r.statusCode)).")))}
+        let dst = FileManager.default.temporaryDirectory.appendingPathComponent("dl-" + UUID().uuidString + ".ipa")
+        do {
+            try FileManager.default.moveItem(at: loc, to: dst)
+            let h = try FileHandle(forReadingFrom: dst)
+            defer { try? h.close() }
+            guard try h.read(upToCount: 4) == Data([0x50, 0x4b, 0x03, 0x04]) else {
+                try? FileManager.default.removeItem(at: dst)
+                return finish(.failure(OfflineError("Keine IPA unter dieser Adresse.")))
+            }
+            finish(.success(dst))
+        } catch { finish(.failure(error)) }
+    }
+
+    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { finish(.failure(tooBig ? OfflineError("Datei zu groß.") : error)) }
+    }
+
+    func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest req: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(req.url?.scheme == "https" ? req : nil)
+    }
+}
+
+// MARK: sources read directly on the phone (same normalisation as the server)
+
+enum OfflineSources {
+    static let gh = "https://github.com/releases"
+    private static let cacheFile = URL.cachesDirectory.appending(path: "sources.json")
+
+    static func cache(_ r: SourcesResponse) { try? JSONEncoder().encode(r).write(to: cacheFile) }
+    static func cached() -> SourcesResponse? { (try? Data(contentsOf: cacheFile)).flatMap { try? JSONDecoder().decode(SourcesResponse.self, from: $0) } }
+
+    /// AltStore source apps: newest version is versions[0]; https download only, no betas, not the store app itself.
+    static func norm(_ j: Any) -> [SourceApp] {
+        guard let apps = (j as? [String: Any])?["apps"] as? [[String: Any]] else { return [] }
+        var seen = Set<String>()
+        return apps.compactMap { a in
+            let v = (a["versions"] as? [[String: Any]])?.first ?? [:]
+            guard let url = (v["downloadURL"] as? String) ?? (a["downloadURL"] as? String), url.hasPrefix("https://"),
+                  let b = a["bundleIdentifier"] as? String, a["beta"] as? Bool != true, b != "com.rileytestut.AltStore", seen.insert(b).inserted else { return nil }
+            return SourceApp(name: a["name"] as? String ?? "?", bundle: b, dev: a["developerName"] as? String ?? "", subtitle: a["subtitle"] as? String ?? "",
+                             icon: a["iconURL"] as? String ?? "", version: (v["version"] as? String) ?? (a["version"] as? String) ?? "",
+                             size: (v["size"] as? Double) ?? (a["size"] as? Double) ?? 0, url: url)
+        }
+    }
+
+    private static func source(_ url: String) async -> Source {
+        do {
+            let j = try JSONSerialization.jsonObject(with: try await Net.get(url))
+            return Source(url: url, name: ((j as? [String: Any])?["name"] as? String) ?? url, apps: norm(j))
+        } catch { return Source(url: url, name: url, apps: [], error: error.localizedDescription) }
+    }
+
+    /// Latest release asset per repo (pattern = the server's asset regex).
+    private static func github(_ repos: [String: String]) async -> Source {
+        var apps = [SourceApp]()
+        for (repo, pat) in repos.sorted(by: { $0.key < $1.key }) {
+            guard repo.range(of: #"^[\w.-]+/[\w.-]+$"#, options: .regularExpression) != nil, let re = try? NSRegularExpression(pattern: "^(?:" + pat + ")$"),
+                  let d = try? await Net.get("https://api.github.com/repos/\(repo)/releases/latest", max: 8 << 20),
+                  let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let tag = j["tag_name"] as? String,
+                  let a = (j["assets"] as? [[String: Any]])?.first(where: { a in (a["name"] as? String).map { re.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil } == true }),
+                  let url = a["browser_download_url"] as? String else { continue }
+            let owner = String(repo.split(separator: "/")[0])
+            apps.append(SourceApp(name: String(repo.split(separator: "/")[1].split(separator: "_")[0]), bundle: "gh:" + repo, dev: owner, subtitle: "GitHub-Release " + tag,
+                                  icon: "https://github.com/\(owner).png", version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag, size: (a["size"] as? Double) ?? 0, url: url))
+        }
+        return Source(url: gh, name: "GitHub-Releases", apps: apps)
+    }
+
+    static func browse(_ lib: OfflineLibrary) async -> SourcesResponse {
+        let urls = lib.sources ?? []
+        var found = [String: Source]()
+        await withTaskGroup(of: Source.self) { g in
+            for u in urls { g.addTask { await source(u) } }
+            if let r = lib.gh_releases, !r.isEmpty { g.addTask { await github(r) } }
+            for await s in g { found[s.url] = s }
+        }
+        let list = (urls + [gh]).compactMap { found[$0] }
+        let r = SourcesResponse(sources: list, urls: urls)
+        if list.contains(where: { !$0.apps.isEmpty }) { cache(r) }
+        return r
+    }
+
+    /// Download address and version of one library app's source.
+    static func find(_ src: OfflineLibrary.Src, _ lib: OfflineLibrary) async throws -> (url: URL, version: String) {
+        let app: SourceApp?
+        if src.url == gh {
+            let repo = String(src.bundle.dropFirst(3))
+            guard src.bundle.hasPrefix("gh:"), let pat = lib.gh_releases?[repo] else { throw OfflineError("Quelle nicht in der Offline-Bibliothek.") }
+            app = await github([repo: pat]).apps.first
+        } else {
+            app = norm(try JSONSerialization.jsonObject(with: try await Net.get(src.url))).first { $0.bundle == src.bundle }
+        }
+        guard let app, let u = app.url.flatMap(URL.init(string:)) else { throw OfflineError("App nicht in der Quelle gefunden.") }
+        return (u, app.version ?? "")
+    }
+}
+
+// MARK: the offline actions behind the existing buttons
+
+struct SharedIPA: Identifiable { let id = UUID(); let url: URL }
+
+struct ShareSheet: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ShareLink("IPA teilen (z. B. für Feather)", item: url)
+                } footer: { Text("Direkt installieren geht erst, wenn unter Gerät → Offline signieren das Installations-Zertifikat eingerichtet ist.") }
+            }
+            .navigationTitle("Signiert")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Fertig") { dismiss() } }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+struct OfflineHint: View {
+    @ObservedObject var model: Model
+    var body: some View {
+        if model.offline && OfflineKit.expires != nil {
+            Label("Server offline – signiert auf dem iPhone", systemImage: "airplane").font(.footnote).foregroundStyle(.orange)
+        }
+    }
+}
+
+@MainActor
+enum Offline {
+    static var pendingUpdate: String?
+    static let updateNotification = Notification.Name("offlineUpdate")
+    private static var syncing = false
+    private static let notSetUp = "Offline-Signieren nicht eingerichtet (Gerät → Offline signieren → Einrichten)"
+
+    static func installed(_ id: String) -> String? { (UserDefaults.standard.dictionary(forKey: "offlineInstalled") as? [String: String])?[id] }
+    private static func setInstalled(_ id: String, _ v: String) {
+        var d = UserDefaults.standard.dictionary(forKey: "offlineInstalled") as? [String: String] ?? [:]
+        d[id] = v
+        UserDefaults.standard.set(d, forKey: "offlineInstalled")
+    }
+
+    private static func status(_ m: Model) -> (String) -> Void { { s in Task { @MainActor in m.uploadText = s } } }
+
+    private static func say(_ m: Model, _ text: String) {
+        m.uploadText = text
+        Task { try? await Task.sleep(for: .seconds(10)); if m.uploadText == text { m.uploadText = nil } }
+    }
+
+    private static func fetchIPA(_ m: Model, _ url: URL) async throws -> URL {
+        m.uploadText = "Lade …"
+        m.progress = 0
+        defer { m.progress = nil }
+        return try await Downloader.download(url) { p in Task { @MainActor in m.progress = p } }
+    }
+
+    /// Runs the work (download + sign), then installs through the local server, or offers the share sheet.
+    private static func run(_ m: Model, note: String = "", _ work: () async throws -> OfflineSigner.Result) async {
+        do {
+            let r = try await work()
+            guard OfflineKit.tlsValid else {
+                m.shared = SharedIPA(url: r.ipa)
+                say(m, "Offline-Installieren noch nicht eingerichtet – IPA teilen.")
+                return
+            }
+            m.uploadText = "Installation wird gestartet …"
+            do {
+                try await LocalInstaller.shared.install(r)
+                say(m, "Installation gestartet – bestätige sie auf dem Home-Bildschirm." + note)
+            } catch {
+                m.shared = SharedIPA(url: r.ipa)
+                m.msg = error.localizedDescription
+                m.uploadText = nil
+            }
+        } catch {
+            m.msg = error.localizedDescription
+            m.uploadText = nil
+        }
+    }
+
+    private static func defaultTweaks(_ lib: OfflineLibrary) -> [(name: String, data: Data)] {
+        (lib.defaults ?? []).compactMap { f in
+            let id = f.hasSuffix(".dylib") ? String(f.dropLast(6)) : f
+            return (try? Data(contentsOf: OfflineTweaks.file(id))).map { (id + ".dylib", $0) }
+        }
+    }
+
+    /// Library app: download the newest IPA from its source and sign with exactly the server's options.
+    static func installLibrary(_ id: String, _ m: Model) async {
+        guard OfflineKit.expires != nil else { m.msg = notSetUp; return }
+        guard let lib = OfflineLibrary.load(), let e = lib.apps.first(where: { $0.id == id }) else {
+            m.msg = "Diese App ist noch nicht in der Offline-Bibliothek (einmal online: Gerät → Offline signieren → Aktualisieren)."
+            return
+        }
+        guard let src = e.source, e.opts?.jit != true, !e.orig_bundle.lowercased().hasPrefix("com.atakan.signieren") else {
+            m.msg = "Nur mit Server möglich."
+            return
+        }
+        await run(m) {
+            m.uploadText = "Suche Download …"
+            let found = try await OfflineSources.find(src, lib)
+            let file = try await fetchIPA(m, found.url)
+            defer { try? FileManager.default.removeItem(at: file) }
+            var plan = OfflinePlan(bundle: e.target_bundle, opts: e.opts ?? OfflineOpts())
+            plan.dylibs = (e.dylibs ?? [:]).compactMap { k, v in Data(base64Encoded: v).map { (k, $0) } }
+            plan.icon = e.icon.flatMap { Data(base64Encoded: $0) }
+            let r = try await OfflineSigner.sign(ipa: file, plan: plan, status: status(m))
+            setInstalled(id, found.version)
+            return r
+        }
+    }
+
+    /// Sources tab "Laden": a new app, remembered so the server adopts it at the next contact.
+    static func loadNew(_ m: Model, source: String, app: SourceApp) async {
+        guard OfflineKit.expires != nil else { m.msg = notSetUp; return }
+        guard !app.bundle.lowercased().hasPrefix("com.atakan.") else { m.msg = "Bundle-ID beginnt mit com.atakan. – abgelehnt."; return }
+        guard let url = app.url.flatMap(URL.init(string:)) else { m.msg = "Die Quelle nennt keine Download-Adresse."; return }
+        let lib = OfflineLibrary.load() ?? OfflineLibrary(apps: [])
+        let ppq = Pending.load().first { $0.source == source && $0.bundle == app.bundle }?.ppq ?? (lib.ppq_default == true ? OfflineSigner.randomPPQ() : nil)
+        await run(m) {
+            let file = try await fetchIPA(m, url)
+            defer { try? FileManager.default.removeItem(at: file) }
+            var plan = OfflinePlan(ppq: ppq)
+            plan.dylibs = defaultTweaks(lib)
+            let r = try await OfflineSigner.sign(ipa: file, plan: plan, status: status(m))
+            Pending.add(PendingApp(source: source, bundle: app.bundle, title: app.name, ppq: ppq))
+            return r
+        }
+    }
+
+    /// Own IPA (Hochladen tab or a link): signed as a new app; there is no source to adopt it from later.
+    static func signNew(_ m: Model, ipa: URL, delete: Bool = false) async {
+        guard OfflineKit.expires != nil else { m.msg = notSetUp; return }
+        let lib = OfflineLibrary.load() ?? OfflineLibrary(apps: [])
+        await run(m, note: " Die App wird beim nächsten Server-Kontakt nicht übernommen.") {
+            defer { if delete { try? FileManager.default.removeItem(at: ipa) } }
+            var plan = OfflinePlan(ppq: lib.ppq_default == true ? OfflineSigner.randomPPQ() : nil)
+            plan.dylibs = defaultTweaks(lib)
+            return try await OfflineSigner.sign(ipa: ipa, plan: plan, status: status(m))
+        }
+    }
+
+    static func fetchLink(_ link: String, _ m: Model) async {
+        guard OfflineKit.expires != nil else { m.msg = notSetUp; return }
+        guard let u = URL(string: link), u.scheme == "https" else { m.msg = "Nur https-Links."; return }
+        do { await signNew(m, ipa: try await fetchIPA(m, u), delete: true) } catch { m.msg = error.localizedDescription; m.uploadText = nil }
+    }
+
+    /// Server reachable again: hand the offline-installed source apps over (same PPQ suffix, so their data survives).
+    static func syncPending(_ m: Model) async {
+        struct Body: Encodable { var source, bundle, name: String; var ppq: String? }
+        let items = Pending.load()
+        guard !items.isEmpty, !syncing else { return }
+        syncing = true
+        defer { syncing = false }
+        var any = false
+        for p in items {
+            guard let (code, _) = try? await Server.postJSON("/api/source-install", Body(source: p.source, bundle: p.bundle, name: p.title, ppq: p.ppq)),
+                  (200..<300).contains(code) else { continue }
+            Pending.remove(p)
+            any = true
+        }
+        if any { await m.load() }
+    }
+
+    /// Background check while offline: newer source versions than the library knows -> "Update für X".
+    static func notifyUpdates() async {
+        guard OfflineKit.expires != nil, let lib = OfflineLibrary.load() else { return }
+        let browse = await OfflineSources.browse(lib)
+        var seen = UserDefaults.standard.stringArray(forKey: "offlineNotified") ?? []
+        for e in lib.apps {
+            guard let s = e.source, e.opts?.jit != true, !e.orig_bundle.lowercased().hasPrefix("com.atakan.signieren"),
+                  let v = browse.sources.first(where: { $0.url == s.url })?.apps.first(where: { $0.bundle == s.bundle })?.version, !v.isEmpty,
+                  v != (installed(e.id) ?? s.version), !seen.contains(e.id + "@" + v) else { continue }
+            let c = UNMutableNotificationContent()
+            c.title = "Update für \(e.title)"
+            c.body = "Version \(v) – tippen zum Installieren."
+            c.categoryIdentifier = "OFFLINE_UPDATE"
+            c.userInfo = ["offlineUpdate": e.id]
+            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "offline-" + e.id, content: c, trigger: nil))
+            seen.append(e.id + "@" + v)
+        }
+        UserDefaults.standard.set(Array(seen.suffix(200)), forKey: "offlineNotified")
+    }
+}
+
+extension Model {
+    /// Library app "Installieren"/"Aktualisieren": the server's link when it answers, else signed on the device.
+    func install(_ a: AppItem) async {
+        guard await Server.reachable() else { await Offline.installLibrary(a.id, self); return }
+        if let u = URL(string: a.install) { await UIApplication.shared.open(u) }
+        if a.update { _ = try? await Server.post("/api/apps/\(a.id)/seen"); await load() }
+    }
+
+    func installSource(_ s: Source, _ a: SourceApp) async {
+        if await Server.reachable() { await perform("/api/source-install", ["source": s.url, "bundle": a.bundle, "name": a.name]) }
+        else { await Offline.loadNew(self, source: s.url, app: a) }
+    }
+
+    func fetchLink(_ url: String) async {
+        if await Server.reachable() { await perform("/api/fetch", ["url": url]) } else { await Offline.fetchLink(url, self) }
+    }
+
+    func runPendingUpdate() async {
+        guard let id = Offline.pendingUpdate else { return }
+        Offline.pendingUpdate = nil
+        tab = "apps"
+        if let a = state?.apps.first(where: { $0.id == id }) { await install(a) } else { await Offline.installLibrary(id, self) }
+    }
+}

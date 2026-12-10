@@ -52,7 +52,7 @@ enum OfflineKit {
         return String(data: d, encoding: .utf8)
     }
 
-    static func remove() { names.forEach { SecItemDelete(query($0) as CFDictionary) } }
+    static func remove() { names.forEach { SecItemDelete(query($0) as CFDictionary) }; OfflineLibrary.remove() }
 
     static var expires: String? { load("expires") }
 
@@ -66,6 +66,16 @@ enum OfflineKit {
         let (code, d) = try await Server.send("GET", "/api/offline-kit")
         if let e = Server.failure(code, d) { throw OfflineError(e) }
         try save(try JSONDecoder().decode(Kit.self, from: d))
+        struct Box: Decodable { var library: OfflineLibrary? }
+        if let lib = (try? JSONDecoder().decode(Box.self, from: d))?.library { OfflineLibrary.save(lib) }
+    }
+
+    private static var lastRefresh = Date.distantPast
+    /// Silent refresh on a successful server contact (at most every 30 minutes), only when the kit was set up before.
+    static func refreshSilently() async {
+        guard expires != nil, Date().timeIntervalSince(lastRefresh) > 1800 else { return }
+        lastRefresh = Date()
+        try? await fetch()
     }
 }
 
@@ -112,30 +122,78 @@ enum OfflineTweaks {
 
 // MARK: Signing
 
+/// Option dict as the server stores it (GET /api/offline-kit -> library.apps[].opts).
+struct OfflineOpts: Codable {
+    var docs, minver, rm_ext, rm_uisd, rm_watch, inject_ext, promotion, gamemode, noglass, rm_schemes, ppq, jit, boost: Bool?
+    var name, style: String?
+}
+
+struct OfflinePlan {
+    var bundle: String?  // nil: a new app, the ID is derived from the original one
+    var ppq: String?  // suffix for a derived ID
+    var opts = OfflineOpts()
+    var dylibs: [(name: String, data: Data)] = []
+    var icon: Data?
+}
+
 enum OfflineSigner {
-    struct Result { var ipa: URL; var bundle: String; var name: String; var version: String }
+    struct Result { var ipa: URL; var bundle: String; var name: String; var version: String; var orig: String }
 
-    /// Same rule as the server: com.atakan. + original ID (+ fixed random PPQ suffix per original ID, so updates keep their data).
-    static func newBundleID(_ orig: String, ppq: Bool) -> String {
-        let base = orig.hasPrefix("com.atakan.") ? orig
-            : "com.atakan." + orig.replacingOccurrences(of: "[^A-Za-z0-9.-]", with: "-", options: .regularExpression)
-        guard ppq, !orig.hasPrefix("com.atakan.signieren") else { return base }
-        var known = UserDefaults.standard.dictionary(forKey: "offlinePPQ") as? [String: String] ?? [:]
-        if known[orig] == nil {
-            known[orig] = String((0..<6).map { _ in "abcdefghijkmnpqrstuvwxyz23456789".randomElement()! })
-            UserDefaults.standard.set(known, forKey: "offlinePPQ")
+    /// New apps: com.atakan. + original ID (+ PPQ suffix), same rule as the server. Foreign IDs under our prefix are refused.
+    static func newBundleID(_ orig: String, ppq: String?) throws -> String {
+        guard !orig.lowercased().hasPrefix("com.atakan.") else { throw OfflineError("Bundle-ID der App beginnt mit com.atakan. – abgelehnt.") }
+        let base = "com.atakan." + orig.replacingOccurrences(of: "[^A-Za-z0-9.-]", with: "-", options: .regularExpression)
+        return ppq.map { base + "." + $0 } ?? base
+    }
+
+    static func randomPPQ() -> String { String((0..<6).map { _ in "abcdefghijkmnpqrstuvwxyz23456789".randomElement()! }) }
+
+    static func sign(ipa: URL, plan: OfflinePlan, status: @escaping (String) -> Void) async throws -> Result {
+        try await Task.detached { try run(ipa, plan, status) }.value
+    }
+
+    private static func plist(_ url: URL, _ change: (inout [String: Any]) -> Void) throws {
+        var fmt = PropertyListSerialization.PropertyListFormat.binary
+        guard var p = try PropertyListSerialization.propertyList(from: try Data(contentsOf: url), options: .mutableContainers, format: &fmt) as? [String: Any] else {
+            throw OfflineError("Info.plist der App nicht lesbar.")
         }
-        return base + "." + known[orig]!
+        change(&p)
+        try PropertyListSerialization.data(fromPropertyList: p, format: fmt, options: 0).write(to: url)
     }
 
-    static func sign(ipa: URL, name: String, ppq: Bool, tweaks: [String], status: @escaping (String) -> Void) async throws -> Result {
-        try await Task.detached { try run(ipa, name, ppq, tweaks, status) }.value
+    private static func safeName(_ s: String) -> String? {
+        let n = (s as NSString).lastPathComponent
+        return n.range(of: "^[A-Za-z0-9._ -]+$", options: .regularExpression) != nil && n != ".." ? n : nil
     }
 
-    private static func run(_ ipa: URL, _ name: String, _ ppq: Bool, _ tweaks: [String], _ status: (String) -> Void) throws -> Result {
+    /// The custom name in every language: zsign only sets Info.plist, but localized InfoPlist.strings would win.
+    private static func localize(_ app: URL, _ name: String) {
         let fm = FileManager.default
+        for dir in (try? fm.contentsOfDirectory(atPath: app.path)) ?? [] where dir.hasSuffix(".lproj") {
+            let f = app.appendingPathComponent(dir).appendingPathComponent("InfoPlist.strings")
+            guard let data = try? Data(contentsOf: f) else { continue }
+            var fmt = PropertyListSerialization.PropertyListFormat.binary
+            if var p = (try? PropertyListSerialization.propertyList(from: data, options: .mutableContainers, format: &fmt)) as? [String: Any] {
+                let keys = ["CFBundleDisplayName", "CFBundleName"].filter { p[$0] != nil }
+                guard !keys.isEmpty else { continue }
+                keys.forEach { p[$0] = name }
+                if let out = try? PropertyListSerialization.data(fromPropertyList: p, format: .binary, options: 0) { try? out.write(to: f) }
+                continue
+            }
+            let utf16 = data.prefix(2) == Data([0xff, 0xfe]) || data.prefix(2) == Data([0xfe, 0xff])
+            guard let t = String(data: data, encoding: utf16 ? .utf16 : .utf8),
+                  let re = try? NSRegularExpression(pattern: #"("?CFBundle(?:Display)?Name"?\s*=\s*)"(?:[^"\\]|\\.)*""#) else { continue }
+            let q = name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            let n = re.stringByReplacingMatches(in: t, range: NSRange(t.startIndex..., in: t), withTemplate: "$1\"" + NSRegularExpression.escapedTemplate(for: q) + "\"")
+            if n != t, let out = n.data(using: utf16 ? .utf16 : .utf8) { try? out.write(to: f) }
+        }
+    }
+
+    private static func run(_ ipa: URL, _ plan: OfflinePlan, _ status: (String) -> Void) throws -> Result {
+        let fm = FileManager.default
+        let o = plan.opts
         guard let key = OfflineKit.load("key"), let prov = OfflineKit.load("profile").flatMap({ Data(base64Encoded: $0) }) else {
-            throw OfflineError("Offline-Signieren ist nicht eingerichtet.")
+            throw OfflineError("Offline-Signieren nicht eingerichtet (Gerät → Offline signieren → Einrichten).")
         }
         let tmp = fm.temporaryDirectory
         for old in (try? fm.contentsOfDirectory(atPath: tmp.path)) ?? [] where old.hasPrefix("offline-") {
@@ -148,6 +206,7 @@ enum OfflineSigner {
         status("Entpacken …")
         let scoped = ipa.startAccessingSecurityScopedResource()
         defer { if scoped { ipa.stopAccessingSecurityScopedResource() } }
+        try ZipGuard.check(ipa)
         let zip = work.appendingPathComponent("in.zip")  // Zip only takes .zip
         try fm.copyItem(at: ipa, to: zip)
         let x = work.appendingPathComponent("x")
@@ -158,24 +217,64 @@ enum OfflineSigner {
             throw OfflineError("Keine App in der IPA gefunden.")
         }
         let app = payload.appendingPathComponent(appName)
-        guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Info.plist")),
-              let orig = info["CFBundleIdentifier"] as? String, let exe = info["CFBundleExecutable"] as? String else {
+        let infoURL = app.appendingPathComponent("Info.plist")
+        guard let info = NSDictionary(contentsOf: infoURL), let orig = info["CFBundleIdentifier"] as? String,
+              let exe = (info["CFBundleExecutable"] as? String).flatMap(safeName) else {
             throw OfflineError("Info.plist der App nicht lesbar.")
         }
         let title = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? appName
         let version = (info["CFBundleShortVersionString"] as? String) ?? "1"
-        let bundle = newBundleID(orig, ppq: ppq)
+        let bundle = try plan.bundle ?? newBundleID(orig, ppq: plan.ppq)
+        let name = (o.name ?? "").trimmingCharacters(in: .whitespaces)
 
-        if !tweaks.isEmpty {
+        status("Optionen anwenden …")
+        let faceID = plan.dylibs.contains { $0.name == "applock.dylib" }
+        try plist(infoURL) { p in
+            if o.promotion == true { p["CADisableMinimumFrameDurationOnPhone"] = true }
+            if o.gamemode == true { p["GCSupportsGameMode"] = true }
+            if let s = o.style, s == "Light" || s == "Dark" { p["UIUserInterfaceStyle"] = s }
+            if o.noglass == true { p["UIDesignRequiresCompatibility"] = true }
+            if o.rm_schemes == true { p["CFBundleURLTypes"] = nil }
+            if o.docs == true { p["UIFileSharingEnabled"] = true; p["LSSupportsOpeningDocumentsInPlace"] = true }
+            if o.minver == true { p["MinimumOSVersion"] = "12.0" }
+            if o.rm_uisd == true { p["UISupportedDevices"] = nil }
+            if faceID { p["NSFaceIDUsageDescription"] = "Zum Entsperren der App" }
+            if plan.icon != nil {
+                p["CFBundleIcons"] = ["CFBundlePrimaryIcon": ["CFBundleIconFiles": ["ESIcon60x60"]]]
+                p["CFBundleIconName"] = nil
+            }
+        }
+        if !name.isEmpty { localize(app, name) }
+        if o.rm_ext == true { try? fm.removeItem(at: app.appendingPathComponent("PlugIns")) }
+        if o.rm_watch == true { try? fm.removeItem(at: app.appendingPathComponent("Watch")) }
+        if let icon = plan.icon, let img = UIImage(data: icon) {
+            for (px, suffix) in [(120, "@2x"), (180, "@3x")] {
+                let f = UIGraphicsImageRendererFormat(); f.scale = 1
+                let png = UIGraphicsImageRenderer(size: CGSize(width: px, height: px), format: f).pngData { _ in img.draw(in: CGRect(x: 0, y: 0, width: px, height: px)) }
+                try png.write(to: app.appendingPathComponent("ESIcon60x60\(suffix).png"))
+            }
+        }
+
+        let names = plan.dylibs.compactMap { d in safeName(d.name).flatMap { $0.hasSuffix(".dylib") ? ($0, d.data) : nil } }
+        if !names.isEmpty {
             status("Tweaks einfügen …")
             let frameworks = app.appendingPathComponent("Frameworks")
             try fm.createDirectory(at: frameworks, withIntermediateDirectories: true)
-            for t in tweaks {
-                let dst = frameworks.appendingPathComponent(t + ".dylib")
-                try? fm.removeItem(at: dst)
-                try fm.copyItem(at: OfflineTweaks.file(t), to: dst)
-                guard Zsign.injectDyLib(appExecutable: app.appendingPathComponent(exe).path, with: "@executable_path/Frameworks/\(t).dylib", weak: false) else {
-                    throw OfflineError("Tweak „\(t)“ ließ sich nicht einfügen.")
+            var targets = [(app.appendingPathComponent(exe), "@executable_path/Frameworks/")]
+            if o.inject_ext == true, let appex = try? fm.contentsOfDirectory(atPath: app.appendingPathComponent("PlugIns").path) {
+                for e in appex where e.hasSuffix(".appex") {
+                    let dir = app.appendingPathComponent("PlugIns").appendingPathComponent(e)
+                    if let x = NSDictionary(contentsOf: dir.appendingPathComponent("Info.plist"))?["CFBundleExecutable"] as? String, let n = safeName(x) {
+                        targets.append((dir.appendingPathComponent(n), "@executable_path/../../Frameworks/"))
+                    }
+                }
+            }
+            for (n, data) in names {
+                try data.write(to: frameworks.appendingPathComponent(n))
+                for (exePath, prefix) in targets {
+                    guard Zsign.injectDyLib(appExecutable: exePath.path, with: prefix + n, weak: false) else {
+                        throw OfflineError("Tweak „\(n)“ ließ sich nicht einfügen.")
+                    }
                 }
             }
         }
@@ -187,9 +286,11 @@ enum OfflineSigner {
         let keyFile = secrets.appendingPathComponent("k.pem"), provFile = secrets.appendingPathComponent("p.mobileprovision")
         try Data(key.utf8).write(to: keyFile, options: .completeFileProtection)
         try prov.write(to: provFile, options: .completeFileProtection)
-        // Zsign takes the PEM key as "p12" with an empty password and finds the certificate inside the profile.
+        // The Zsign package takes one profile, so everything uses the wildcard profile (the server's own fallback for
+        // apps whose nested bundles have no explicit profile). Zsign renames extensions by the main ID's prefix.
+        // The PEM key goes in as "p12" with an empty password; the certificate comes from the profile.
         guard Zsign.sign(appPath: app.path, provisionPath: provFile.path, p12Path: keyFile.path, p12Password: "",
-                         customIdentifier: bundle, customName: name.trimmingCharacters(in: .whitespaces)) else {
+                         customIdentifier: bundle, customName: name) else {
             throw OfflineError("Signieren fehlgeschlagen (Profil abgelaufen? Unter „Gerät“ neu einrichten).")
         }
         try? fm.removeItem(at: secrets)
@@ -200,8 +301,43 @@ enum OfflineSigner {
         let result = work.appendingPathComponent(title.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression) + ".ipa")
         try fm.moveItem(at: out, to: result)
         try? fm.removeItem(at: x)
-        let shown = name.trimmingCharacters(in: .whitespaces)
-        return Result(ipa: result, bundle: bundle, name: shown.isEmpty ? title : shown, version: version)
+        return Result(ipa: result, bundle: bundle, name: name.isEmpty ? title : name, version: version, orig: orig)
+    }
+}
+
+/// Checks the zip's central directory before anything is extracted: no absolute or ".." names, no symlinks,
+/// bounded entry count and unpacked size (zip-slip and zip-bomb protection).
+enum ZipGuard {
+    static let maxUnpacked: UInt64 = 8 << 30
+
+    static func check(_ url: URL) throws {
+        let bad = OfflineError("Die Datei ist keine gültige IPA.")
+        let h = try FileHandle(forReadingFrom: url)
+        defer { try? h.close() }
+        let size = try h.seekToEnd()
+        let tail = min(size, 70_000)
+        try h.seek(toOffset: size - tail)
+        let t = [UInt8](try h.read(upToCount: Int(tail)) ?? Data())
+        func u16(_ b: [UInt8], _ i: Int) -> Int { Int(b[i]) | Int(b[i + 1]) << 8 }
+        func u32(_ b: [UInt8], _ i: Int) -> UInt64 { UInt64(b[i]) | UInt64(b[i + 1]) << 8 | UInt64(b[i + 2]) << 16 | UInt64(b[i + 3]) << 24 }
+        guard t.count >= 22, let e = (0...(t.count - 22)).reversed().first(where: { u32(t, $0) == 0x06054b50 }) else { throw bad }
+        let count = u16(t, e + 10), cdSize = u32(t, e + 12), cdOff = u32(t, e + 16)
+        guard count != 0xFFFF, cdOff != 0xFFFF_FFFF, cdSize < (64 << 20), cdOff + cdSize <= size else { throw OfflineError("IPA zu groß oder nicht unterstützt (Zip64).") }
+        try h.seek(toOffset: cdOff)
+        let cd = [UInt8](try h.read(upToCount: Int(cdSize)) ?? Data())
+        var i = 0, total: UInt64 = 0
+        for _ in 0..<count {
+            guard i + 46 <= cd.count, u32(cd, i) == 0x02014b50 else { throw bad }
+            let nameLen = u16(cd, i + 28), extra = u16(cd, i + 30), comment = u16(cd, i + 32)
+            guard i + 46 + nameLen <= cd.count else { throw bad }
+            total += u32(cd, i + 24)
+            let name = String(decoding: cd[(i + 46)..<(i + 46 + nameLen)], as: UTF8.self)
+            let unix = (cd[i + 5] == 3) ? (u32(cd, i + 38) >> 16) & 0xF000 : 0
+            if name.hasPrefix("/") || name.contains("\\") || name.split(separator: "/").contains("..") || unix == 0xA000 || total > maxUnpacked {
+                throw OfflineError("Die IPA enthält unzulässige Pfade oder ist zu groß – abgelehnt.")
+            }
+            i += 46 + nameLen + extra + comment
+        }
     }
 }
 
@@ -404,86 +540,10 @@ enum OfflineTLS {
 
 // MARK: UI
 
-struct OfflineSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage("offlinePPQOn") private var ppq = true
-    @State private var pick = false
-    @State private var file: URL?
-    @State private var name = ""
-    @State private var chosen: Set<String> = []
-    @State private var tweaks = OfflineTweaks.installed()
-    @State private var status = ""
-    @State private var error: String?
-    @State private var busy = false
-    @State private var result: OfflineSigner.Result?
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if OfflineKit.expires == nil {
-                    Text("Erst unter „Gerät“ → „Offline signieren“ einrichten (dafür muss der Server erreichbar sein).").foregroundStyle(.secondary)
-                }
-                Section {
-                    Button(file?.lastPathComponent ?? "IPA auswählen", systemImage: "doc") { pick = true }
-                    TextField("Name (optional)", text: $name)
-                    Toggle("PPQ-Schutz (Bundle-ID tarnen)", isOn: $ppq)
-                } footer: { Text("Mit Schutz installiert sich die App als eigene App neben einer gleichen vom Server.") }
-                if !tweaks.isEmpty {
-                    Section("Tweaks") {
-                        ForEach(tweaks) { t in
-                            Toggle(t.name, isOn: Binding(get: { chosen.contains(t.id) }, set: { if $0 { chosen.insert(t.id) } else { chosen.remove(t.id) } }))
-                        }
-                    }
-                }
-                Section {
-                    Button("Signieren & installieren") { go() }.disabled(file == nil || busy || OfflineKit.expires == nil)
-                    if busy { ProgressView() }
-                    if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.secondary) }
-                    if let error { Text(error).foregroundStyle(.red) }
-                }
-                if let r = result {
-                    Section {
-                        ShareLink("IPA teilen (z. B. für Feather)", item: r.ipa)
-                    } footer: { Text("Falls die Installation nicht startet: IPA teilen und in Feather öffnen oder sichern.") }
-                }
-            }
-            .navigationTitle("Offline signieren")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Fertig") { dismiss() } }
-            .fileImporter(isPresented: $pick, allowedContentTypes: [.data]) { r in
-                if case .success(let u) = r { file = u }
-            }
-        }
-    }
-
-    private func go() {
-        guard let file else { return }
-        busy = true; error = nil; result = nil
-        Task {
-            do {
-                let r = try await OfflineSigner.sign(ipa: file, name: name, ppq: ppq, tweaks: Array(chosen)) { s in Task { @MainActor in status = s } }
-                result = r
-                if OfflineKit.tlsValid {
-                    status = "Installation wird gestartet …"
-                    try await LocalInstaller.shared.install(r)
-                    status = "Installation gestartet – bestätige sie auf dem Home-Bildschirm."
-                } else {
-                    status = "Offline-Installieren noch nicht eingerichtet – IPA unten teilen."
-                }
-            } catch {
-                self.error = error.localizedDescription
-                status = ""
-            }
-            busy = false
-        }
-    }
-}
-
 struct OfflineSection: View {
     @ObservedObject var model: Model
     @State private var expires = OfflineKit.expires
     @State private var tlsEnd = OfflineKit.tlsValid ? OfflineKit.tlsExpiry : nil
-    @State private var show = false
     @State private var busy = false
 
     var body: some View {
@@ -491,6 +551,7 @@ struct OfflineSection: View {
             if let e = expires { Text("Eingerichtet, Profil gilt bis \(e)").foregroundStyle(.green) }
             if let t = tlsEnd { Text("Installieren offline bis \(t.formatted(date: .numeric, time: .omitted))").foregroundStyle(.green) }
             else if expires != nil { Text("Offline-Installieren noch nicht eingerichtet").foregroundStyle(.orange) }
+            if expires != nil, let n = OfflineLibrary.load()?.apps.count { Text("\(n) Apps offline verfügbar").foregroundStyle(.secondary) }
             Button(busy ? "…" : "Einrichten / Aktualisieren") {
                 busy = true
                 Task {
@@ -507,13 +568,11 @@ struct OfflineSection: View {
                     busy = false
                 }
             }.disabled(busy)
-            Button("Offline signieren") { show = true }
             if expires != nil {
                 Button("Entfernen", role: .destructive) { OfflineKit.remove(); expires = nil; tlsEnd = nil }
             }
         } header: { Text("Offline signieren") } footer: {
-            Text("Signiert eine IPA direkt auf dem iPhone, wenn der Server nicht erreichbar ist. Schlüssel und Profil liegen nur im Schlüsselbund dieses Geräts.")
+            Text("Ist der Server nicht erreichbar, signiert die App auf dem iPhone: „Installieren“, „Laden“ und „Hochladen“ funktionieren wie sonst. Schlüssel und Profil liegen nur im Schlüsselbund dieses Geräts.")
         }
-        .sheet(isPresented: $show) { OfflineSheet() }
     }
 }

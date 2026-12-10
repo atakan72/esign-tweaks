@@ -123,6 +123,7 @@ final class Model: ObservableObject {
             error = nil
             offline = false
             Task { await Extras.afterLoad(s.apps) }
+            Task { await OfflineKit.refreshSilently(); await Offline.syncPending(self) }
         } catch {
             if state == nil { state = Extras.cachedState() }
             offline = true
@@ -134,6 +135,7 @@ final class Model: ObservableObject {
     @Published var progress: Double?
     @Published var notice: String?
     @Published var msg: String?  // errors from the server, shown as an alert
+    @Published var shared: SharedIPA?  // offline-signed IPA that could not be installed directly
 
     func installAll() async {
         struct R: Decodable { var count: Int }
@@ -147,6 +149,7 @@ final class Model: ObservableObject {
     /// .ipa opened from Files/Share: PUT the raw file to /upload (the server signs it), then refresh the list.
     func upload(_ file: URL) async {
         guard let base = Server.base else { uploadText = "Diese App muss über deinen Signier-Server installiert werden."; return }
+        if !(await Server.reachable()) { await Offline.signNew(self, ipa: file); return }
         let scoped = file.startAccessingSecurityScopedResource()
         defer { if scoped { file.stopAccessingSecurityScopedResource() } }
         var r = URLRequest(url: base.appendingPathComponent("upload"))
@@ -201,9 +204,11 @@ struct ContentView: View {
         .alert("Hinweis", isPresented: Binding(get: { m.msg != nil }, set: { if !$0 { m.msg = nil } })) {
             Button("OK") {}
         } message: { Text(m.msg ?? "") }
+        .sheet(item: $m.shared) { ShareSheet(url: $0.url) }
         .onOpenURL { u in if u.isFileURL { Task { await m.upload(u) } } }
         .modifier(DeepLinks(m: m))
-        .task { await m.load() }
+        .onReceive(NotificationCenter.default.publisher(for: Offline.updateNotification)) { _ in Task { await m.runPendingUpdate() } }
+        .task { await m.load(); await m.runPendingUpdate() }
     }
 }
 
@@ -296,10 +301,7 @@ struct AppsTab: View {
                 Text(a.update ? "Update \(a.version)" : a.version).font(.caption).foregroundStyle(a.update ? .green : .secondary)
             }
             Spacer()
-            Button("Installieren") {
-                if let u = URL(string: a.install) { openURL(u) }
-                if a.update { Task { _ = try? await Server.post("/api/apps/\(a.id)/seen"); await m.load() } }
-            }
+            Button("Installieren") { Task { await m.install(a) } }
                 .buttonStyle(.borderedProminent).controlSize(.small)
         }
     }
@@ -321,10 +323,7 @@ struct AppDetail: View {
         List {
             if let error { Text(error).foregroundStyle(.red) }
             Section {
-                Button("Installieren") {
-                    if let u = URL(string: app.install) { openURL(u) }
-                    if app.update { Task { _ = try? await Server.post("/api/apps/\(app.id)/seen"); await model.load() } }
-                }
+                Button("Installieren") { Task { await model.install(app) } }
                 NavigationLink("Netzwerk-Log") { NetlogView(app: app) }
             }
             AppExtras(app: app, model: model)

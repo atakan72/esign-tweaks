@@ -53,7 +53,7 @@ enum Background {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: nil) { task in
             schedule()
             let work = Task {
-                if let s = try? await Extras.fetchState() { await Extras.afterLoad(s.apps) }
+                if let s = try? await Extras.fetchState() { await Extras.afterLoad(s.apps) } else { await Offline.notifyUpdates() }
                 WidgetCenter.shared.reloadAllTimelines()
                 task.setTaskCompleted(success: true)
             }
@@ -91,7 +91,7 @@ extension Model {
         if asSource {
             do { msg = try await Server.addSources(url).text } catch { msg = "Server nicht erreichbar. Ist Tailscale an?" }
         } else {
-            await perform("/api/fetch", ["url": url])
+            await fetchLink(url)
         }
     }
 }
@@ -119,20 +119,21 @@ struct DeepLinks: ViewModifier {
 struct OfflineBanner: View {
     @ObservedObject var model: Model
     private let tailscale = URL(string: "tailscale://")!
-    @State private var offlineSheet = false
 
     var body: some View {
         if let e = model.error {
             if model.offline {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Server nicht erreichbar – ist Tailscale an?", systemImage: "wifi.slash").foregroundStyle(.orange)
+                    if OfflineKit.expires != nil {
+                        Label("Server offline – signiert auf dem iPhone", systemImage: "airplane").foregroundStyle(.orange)
+                    } else {
+                        Label("Server nicht erreichbar – ist Tailscale an?", systemImage: "wifi.slash").foregroundStyle(.orange)
+                    }
                     if model.state != nil { Text("Zuletzt geladene Daten.").font(.caption).foregroundStyle(.secondary) }
                     if UIApplication.shared.canOpenURL(tailscale) {
                         Button("Tailscale öffnen") { UIApplication.shared.open(tailscale) }.buttonStyle(.borderless)
                     }
-                    Button("Offline signieren") { offlineSheet = true }.buttonStyle(.borderless)
                 }
-                .sheet(isPresented: $offlineSheet) { OfflineSheet() }
             } else {
                 Text(e).foregroundStyle(.red)
             }
