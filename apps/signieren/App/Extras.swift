@@ -82,14 +82,19 @@ extension Model {
         case "tab": if ["apps", "quellen", "hochladen", "geraet"].contains(arg) { tab = arg }
         case "pair":
             let t = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "t" }?.value ?? ""
-            guard OfflineKit.pair(t) else { msg = "Ungültiger Kopplungscode."; return }
-            msg = "Gekoppelt"
-            Task { try? await OfflineKit.fetch() }
+            guard OfflineKit.validToken(t) else { msg = "Ungültiger Kopplungscode."; return }
+            pairToken = t  // any web page can open this link: ask first
         case "add":
             let v = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "url" }?.value
             if let v, ["http", "https"].contains(URL(string: v)?.scheme) { addURL = v }
         default: break
         }
+    }
+
+    /// Tests the token with one kit fetch; stored only when that works.
+    func pair(_ t: String) async {
+        do { try await OfflineKit.fetch(trying: t); msg = "Gekoppelt" }
+        catch { msg = (error as? OfflineError)?.errorDescription ?? "Server nicht erreichbar. Ist Tailscale an?" }
     }
 
     func addLink(_ url: String, asSource: Bool) async {
@@ -115,6 +120,11 @@ struct DeepLinks: ViewModifier {
                 Button("Als Quelle hinzufügen") { Task { await m.addLink(u, asSource: true) } }
                 Button("Als App laden") { Task { await m.addLink(u, asSource: false) } }
             } message: { Text($0) }
+            .confirmationDialog("Mit diesem Server koppeln?", isPresented: Binding(get: { m.pairToken != nil }, set: { if !$0 { m.pairToken = nil } }),
+                                titleVisibility: .visible, presenting: m.pairToken) { t in
+                Button("Koppeln") { Task { await m.pair(t) } }
+                Button("Abbrechen", role: .cancel) {}
+            }
             .sensoryFeedback(trigger: m.done) { _, _ in m.failed ? .error : .success }
     }
 }

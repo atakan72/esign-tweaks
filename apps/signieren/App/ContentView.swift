@@ -139,6 +139,7 @@ final class Model: ObservableObject {
     @Published var uploadText: String?
     @Published var progress: Double?
     @Published var msg: String?  // errors from the server, shown as an alert
+    @Published var pairToken: String?  // from signieren://pair, waiting for the confirmation
     @Published var pick: PickRequest?  // library app without a source: the user picks its IPA
     @Published var locals = Local.load()  // apps signed on the phone, shown until the server has them
     @Published var shared: SharedIPA?  // offline-signed IPA that could not be installed directly

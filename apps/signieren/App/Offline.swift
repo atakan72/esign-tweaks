@@ -71,9 +71,9 @@ enum OfflineKit {
         return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
 
-    static func pair(_ token: String) -> Bool {
-        guard (16...64).contains(token.count), token.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return false }
-        return put("pair", token)
+    /// Format check only: a token is stored once a kit fetch with it has worked.
+    static func validToken(_ token: String) -> Bool {
+        (16...64).contains(token.count) && token.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
     }
 
     private static let unpaired = "Nicht gekoppelt – am Surface 127.0.0.1:8790/pair öffnen und mit der Kamera scannen"
@@ -81,9 +81,11 @@ enum OfflineKit {
     private(set) static var pairLine: String?
 
     /// GET /api/offline-kit and store it.
-    static func fetch() async throws {
-        let token = load("pair")
+    /// `trying`: a new pairing token, tested first; the stored one stays until the test works.
+    static func fetch(trying: String? = nil) async throws {
+        let token = trying ?? load("pair")
         let (code, d) = try await Server.send("GET", "/api/offline-kit", headers: token.map { ["X-Kit-Token": $0] } ?? [:])
+        if code == 401, trying != nil { throw OfflineError("Code ungültig") }
         if code == 401 {
             struct E: Decodable { var error: String?; var msg: String? }
             let e = try? JSONDecoder().decode(E.self, from: d)
@@ -94,6 +96,7 @@ enum OfflineKit {
         if let e = Server.failure(code, d) { throw OfflineError(e) }
         pairLine = nil
         try save(try JSONDecoder().decode(Kit.self, from: d))
+        if let t = trying { _ = put("pair", t) }
         struct Box: Decodable { var library: OfflineLibrary? }
         if let lib = (try? JSONDecoder().decode(Box.self, from: d))?.library { OfflineLibrary.save(lib) }
     }
