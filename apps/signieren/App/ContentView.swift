@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Decodes a JSON string or number as text (netlog fields are not typed strictly).
 struct Flex: Decodable {
@@ -135,6 +136,7 @@ final class Model: ObservableObject {
     @Published var progress: Double?
     @Published var notice: String?
     @Published var msg: String?  // errors from the server, shown as an alert
+    @Published var pick: PickRequest?  // library app without a source: the user picks its IPA
     @Published var shared: SharedIPA?  // offline-signed IPA that could not be installed directly
 
     func installAll() async {
@@ -192,6 +194,8 @@ func iconURL(_ a: AppItem) -> URL? { a.icon.isEmpty ? nil : URL(string: a.icon, 
 
 struct ContentView: View {
     @StateObject private var m = Model()
+    @State private var pickReq: PickRequest?
+    @State private var showPick = false
 
     var body: some View {
         TabView(selection: $m.tab) {
@@ -205,6 +209,13 @@ struct ContentView: View {
             Button("OK") {}
         } message: { Text(m.msg ?? "") }
         .sheet(item: $m.shared) { ShareSheet(url: $0.url) }
+        .onChange(of: m.pick?.id) { _, _ in
+            if let p = m.pick { pickReq = p; m.pick = nil; showPick = true }
+        }
+        .fileImporter(isPresented: $showPick, allowedContentTypes: [.data]) { r in
+            if case .success(let u) = r, let p = pickReq { Task { await Offline.signPicked(p.id, u, m) } }
+        }
+        .fileDialogMessage("IPA für \(pickReq?.title ?? "die App") wählen")
         .onOpenURL { u in if u.isFileURL { Task { await m.upload(u) } } }
         .modifier(DeepLinks(m: m))
         .onReceive(NotificationCenter.default.publisher(for: Offline.updateNotification)) { _ in Task { await m.runPendingUpdate() } }

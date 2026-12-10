@@ -120,6 +120,27 @@ enum OfflineTweaks {
     }
 }
 
+// MARK: Crash breadcrumb
+
+/// The phase of the running offline action is written before each step; if the next launch still finds one, the last run died there.
+enum Crumb {
+    private static let key = "offlinePhase"
+    private(set) static var lastCrash: String?
+
+    static func set(_ phase: String) {
+        UserDefaults.standard.set(phase, forKey: key)
+        UserDefaults.standard.synchronize()  // flushed now: the next step may be the crash
+    }
+
+    static func clear() { UserDefaults.standard.removeObject(forKey: key); UserDefaults.standard.synchronize() }
+
+    /// Once at launch: what the previous run left behind.
+    static func captureLaunch() {
+        lastCrash = UserDefaults.standard.string(forKey: key)
+        clear()
+    }
+}
+
 // MARK: Signing
 
 /// Option dict as the server stores it (GET /api/offline-kit -> library.apps[].opts).
@@ -217,11 +238,14 @@ enum OfflineSigner {
         try fm.createDirectory(at: work, withIntermediateDirectories: true, attributes: prot)
 
         status("Entpacken …")
+        Crumb.set("Prüfen der IPA")
         let scoped = ipa.startAccessingSecurityScopedResource()
         defer { if scoped { ipa.stopAccessingSecurityScopedResource() } }
         try ZipGuard.check(ipa)
+        Crumb.set("Kopieren der IPA")
         let zip = work.appendingPathComponent("in.zip")  // Zip only takes .zip
         try fm.copyItem(at: ipa, to: zip)
+        Crumb.set("Entpacken")
         let x = work.appendingPathComponent("x")
         try Zip.unzipFile(zip, destination: x, overwrite: true, password: nil)
         try? fm.removeItem(at: zip)
@@ -250,6 +274,7 @@ enum OfflineSigner {
         let name = (o.name ?? "").trimmingCharacters(in: .whitespaces)
 
         status("Optionen anwenden …")
+        Crumb.set("Optionen anwenden")
         let faceID = plan.dylibs.contains { $0.name == "applock.dylib" }
         try plist(infoURL) { p in
             if o.promotion == true { p["CADisableMinimumFrameDurationOnPhone"] = true }
@@ -280,6 +305,7 @@ enum OfflineSigner {
         let names = plan.dylibs.compactMap { d in safeName(d.name).flatMap { $0.hasSuffix(".dylib") ? ($0, d.data) : nil } }
         if !names.isEmpty {
             status("Tweaks einfügen …")
+            Crumb.set("Tweaks einfügen")
             let frameworks = app.appendingPathComponent("Frameworks")
             try fm.createDirectory(at: frameworks, withIntermediateDirectories: true)
             var targets = [(app.appendingPathComponent(exe), "@executable_path/Frameworks/")]
@@ -302,6 +328,7 @@ enum OfflineSigner {
         }
 
         status("Signieren …")
+        Crumb.set("Signieren (Zsign)")
         let secrets = tmp.appendingPathComponent("offline-" + UUID().uuidString)  // swept like the work dirs if we are killed
         try fm.createDirectory(at: secrets, withIntermediateDirectories: true, attributes: prot)
         defer { try? fm.removeItem(at: secrets) }
@@ -312,12 +339,13 @@ enum OfflineSigner {
         // apps whose nested bundles have no explicit profile). Zsign renames extensions by the main ID's prefix.
         // The PEM key goes in as "p12" with an empty password; the certificate comes from the profile.
         guard Zsign.sign(appPath: app.path, provisionPath: provFile.path, p12Path: keyFile.path, p12Password: "",
-                         customIdentifier: bundle, customName: name) else {
+                         customIdentifier: bundle, customName: name, completion: { _ in }) else {  // zsign.mm calls the block unconditionally: nil = crash
             throw OfflineError("Signieren fehlgeschlagen (Profil abgelaufen? Unter „Gerät“ neu einrichten).")
         }
         try? fm.removeItem(at: secrets)
 
         status("Packen …")
+        Crumb.set("Packen")
         let out = work.appendingPathComponent("out.zip")
         try Zip.zipFiles(paths: [payload], zipFilePath: out, password: nil, progress: nil)
         let result = work.appendingPathComponent(title.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression) + ".ipa")
@@ -379,11 +407,13 @@ final class LocalInstaller {
               let pem = OfflineKit.load("tls_cert"), let key = OfflineKit.load("tls_key").flatMap(OfflineTLS.secKey) else {
             throw OfflineError("Offline-Installieren ist nicht eingerichtet oder abgelaufen. Teile die IPA und öffne sie in Feather.")
         }
+        Crumb.set("Installer: Zertifikat")
         let identity = try OfflineTLS.identity(cert: leaf, key: key)
         let chain = OfflineTLS.blocks(pem, "CERTIFICATE").dropFirst().compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
         guard let sec = chain.isEmpty ? sec_identity_create(identity) : sec_identity_create_with_certificates(identity, chain as CFArray) else {
             throw OfflineError("Zertifikat konnte nicht geladen werden.")
         }
+        Crumb.set("Installer: Listener")
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_local_identity(tls.securityProtocolOptions, sec)
         // Loopback only (127.0.0.1): other devices on the Wi-Fi cannot reach it; the kit host resolves to 127.0.0.1, so the TLS host still works.
@@ -567,9 +597,14 @@ struct OfflineSection: View {
     @State private var expires = OfflineKit.expires
     @State private var tlsEnd = OfflineKit.tlsValid ? OfflineKit.tlsExpiry : nil
     @State private var busy = false
+    @State private var crash = Crumb.lastCrash
 
     var body: some View {
         Section {
+            if let c = crash {
+                Label("Letzter Offline-Versuch abgestürzt bei: \(c)", systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                Button("Meldung ausblenden") { crash = nil }
+            }
             if let e = expires { Text("Eingerichtet, Profil gilt bis \(e)").foregroundStyle(.green) }
             if let t = tlsEnd { Text("Installieren offline bis \(t.formatted(date: .numeric, time: .omitted))").foregroundStyle(.green) }
             else if expires != nil { Text("Offline-Installieren noch nicht eingerichtet").foregroundStyle(.orange) }

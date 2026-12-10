@@ -220,6 +220,8 @@ enum OfflineSources {
 
 // MARK: the offline actions behind the existing buttons
 
+struct PickRequest: Identifiable { let id: String; let title: String }
+
 struct SharedIPA: Identifiable { let id = UUID(); let url: URL }
 
 struct ShareSheet: View {
@@ -274,12 +276,16 @@ enum Offline {
     private static func fetchIPA(_ m: Model, _ url: URL) async throws -> URL {
         m.uploadText = "Lade …"
         m.progress = 0
+        Crumb.set("Download")
         defer { m.progress = nil }
-        return try await Downloader.download(url) { p in Task { @MainActor in m.progress = p } }
+        let f = try await Downloader.download(url) { p in Task { @MainActor in m.progress = p } }
+        Crumb.set("Nach dem Download")
+        return f
     }
 
     /// Runs the work (download + sign), then installs through the local server, or offers the share sheet.
     private static func run(_ m: Model, note: String = "", _ work: () async throws -> OfflineSigner.Result) async {
+        defer { Crumb.clear() }
         do {
             let r = try await work()
             guard OfflineKit.tlsValid else {
@@ -316,22 +322,34 @@ enum Offline {
             m.msg = "Diese App ist noch nicht in der Offline-Bibliothek (einmal online: Gerät → Offline signieren → Aktualisieren)."
             return
         }
-        guard let src = e.source, e.opts?.jit != true, !e.orig_bundle.lowercased().hasPrefix("com.atakan.signieren") else {
-            m.msg = "Nur mit Server möglich."
-            return
-        }
+        guard e.opts?.jit != true else { m.msg = "JIT-Apps brauchen den Server."; return }
+        guard !e.orig_bundle.lowercased().hasPrefix("com.atakan.signieren") else { m.msg = "Signieren selbst nur online aktualisierbar."; return }
+        guard let src = e.source else { m.pick = PickRequest(id: e.id, title: e.title); return }  // uploaded IPA: ask for the file
         await run(m) {
             m.uploadText = "Suche Download …"
             let found = try await OfflineSources.find(src, lib)
             let file = try await fetchIPA(m, found.url)
             defer { try? FileManager.default.removeItem(at: file) }
-            try OfflineSigner.checkReserved(e.target_bundle, allowBoost: true)
-            var plan = OfflinePlan(bundle: e.target_bundle, expectedOrig: src.url == OfflineSources.gh ? nil : src.bundle, opts: e.opts ?? OfflineOpts())
-            plan.dylibs = (e.dylibs ?? [:]).compactMap { k, v in Data(base64Encoded: v).map { (k, $0) } }
-            plan.icon = e.icon.flatMap { Data(base64Encoded: $0) }
-            let r = try await OfflineSigner.sign(ipa: file, plan: plan, status: status(m))
+            let r = try await OfflineSigner.sign(ipa: file, plan: try plan(e, expectedOrig: src.url == OfflineSources.gh ? nil : src.bundle), status: status(m))
             setInstalled(id, found.version)
             return r
+        }
+    }
+
+    /// The server's plan for one library app: its target bundle, options, tweaks and icon.
+    private static func plan(_ e: OfflineLibrary.App, expectedOrig: String?) throws -> OfflinePlan {
+        try OfflineSigner.checkReserved(e.target_bundle, allowBoost: true)
+        var plan = OfflinePlan(bundle: e.target_bundle, expectedOrig: expectedOrig, opts: e.opts ?? OfflineOpts())
+        plan.dylibs = (e.dylibs ?? [:]).compactMap { k, v in Data(base64Encoded: v).map { (k, $0) } }
+        plan.icon = e.icon.flatMap { Data(base64Encoded: $0) }
+        return plan
+    }
+
+    /// Library app without a source: sign the IPA the user picked with exactly this app's plan (the IPA must carry the app's original bundle ID).
+    static func signPicked(_ id: String, _ file: URL, _ m: Model) async {
+        guard let e = OfflineLibrary.load()?.apps.first(where: { $0.id == id }) else { return }
+        await run(m) {
+            try await OfflineSigner.sign(ipa: file, plan: try plan(e, expectedOrig: e.orig_bundle), status: status(m))
         }
     }
 
@@ -369,7 +387,7 @@ enum Offline {
     static func fetchLink(_ link: String, _ m: Model) async {
         guard OfflineKit.expires != nil else { m.msg = notSetUp; return }
         guard let u = URL(string: link), u.scheme == "https" else { m.msg = "Nur https-Links."; return }
-        do { await signNew(m, ipa: try await fetchIPA(m, u), delete: true) } catch { m.msg = error.localizedDescription; m.uploadText = nil }
+        do { await signNew(m, ipa: try await fetchIPA(m, u), delete: true) } catch { Crumb.clear(); m.msg = error.localizedDescription; m.uploadText = nil }
     }
 
     /// Rename without a server: the next offline signing uses it, the server gets it later.

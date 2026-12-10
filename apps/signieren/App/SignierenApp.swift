@@ -71,6 +71,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        Crumb.captureLaunch()
         Background.register()
         let install = UNNotificationAction(identifier: "INSTALL", title: "Installieren", options: [.foreground])
         center.setNotificationCategories([UNNotificationCategory(identifier: "UPDATE", actions: [install], intentIdentifiers: []),
