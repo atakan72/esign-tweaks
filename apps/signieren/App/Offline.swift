@@ -41,6 +41,7 @@ enum OfflineKit {
                 throw OfflineError("Schlüsselbund: Speichern fehlgeschlagen.")
             }
         }
+        expires = k.expires
     }
 
     static func load(_ name: String) -> String? {
@@ -52,9 +53,9 @@ enum OfflineKit {
         return String(data: d, encoding: .utf8)
     }
 
-    static func remove() { names.forEach { SecItemDelete(query($0) as CFDictionary) }; OfflineLibrary.remove() }
+    static func remove() { names.forEach { SecItemDelete(query($0) as CFDictionary) }; OfflineLibrary.remove(); expires = nil }
 
-    static var expires: String? { load("expires") }
+    private(set) static var expires: String? = OfflineKit.load("expires")  // cached: bodies must not read the Keychain
 
     static func tlsLeaf() -> Data? { load("tls_cert").flatMap { OfflineTLS.blocks($0, "CERTIFICATE").first } }
     /// When the local-install certificate ends; nil when the kit has none.
@@ -159,6 +160,7 @@ struct OfflinePlan {
 }
 
 enum OfflineSigner {
+    private static let zipReady: Void = Zip.addCustomFileExtension("ipa")
     struct Result { var ipa: URL; var bundle: String; var name: String; var version: String; var orig: String }
 
     /// New apps: com.atakan. + original ID (+ PPQ suffix), same rule as the server. Foreign IDs under our prefix are refused.
@@ -242,13 +244,17 @@ enum OfflineSigner {
         let scoped = ipa.startAccessingSecurityScopedResource()
         defer { if scoped { ipa.stopAccessingSecurityScopedResource() } }
         try ZipGuard.check(ipa)
-        Crumb.set("Kopieren der IPA")
-        let zip = work.appendingPathComponent("in.zip")  // Zip only takes .zip
-        try fm.copyItem(at: ipa, to: zip)
         Crumb.set("Entpacken")
+        _ = zipReady
         let x = work.appendingPathComponent("x")
-        try Zip.unzipFile(zip, destination: x, overwrite: true, password: nil)
-        try? fm.removeItem(at: zip)
+        if ipa.pathExtension == "ipa" || ipa.pathExtension == "zip" {
+            try Zip.unzipFile(ipa, destination: x, overwrite: true, password: nil)  // straight from the file, no copy
+        } else {
+            let zip = work.appendingPathComponent("in.zip")  // Zip only takes known extensions
+            try fm.copyItem(at: ipa, to: zip)
+            try Zip.unzipFile(zip, destination: x, overwrite: true, password: nil)
+            try? fm.removeItem(at: zip)
+        }
         // nothing may be a symlink or sit outside the work dir
         let root = x.standardizedFileURL.resolvingSymlinksInPath().path + "/"
         for case let u as URL in fm.enumerator(at: x, includingPropertiesForKeys: [.isSymbolicLinkKey])! {
@@ -347,7 +353,7 @@ enum OfflineSigner {
         status("Packen …")
         Crumb.set("Packen")
         let out = work.appendingPathComponent("out.zip")
-        try Zip.zipFiles(paths: [payload], zipFilePath: out, password: nil, progress: nil)
+        try Zip.zipFiles(paths: [payload], zipFilePath: out, password: nil, compression: .BestSpeed, progress: nil)
         let result = work.appendingPathComponent(title.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression) + ".ipa")
         try fm.moveItem(at: out, to: result)
         try? fm.removeItem(at: x)
@@ -696,8 +702,9 @@ enum OfflineTLS {
 
 struct OfflineSection: View {
     @ObservedObject var model: Model
-    @State private var expires = OfflineKit.expires
-    @State private var tlsEnd = OfflineKit.tlsValid ? OfflineKit.tlsExpiry : nil
+    @State private var expires: String?
+    @State private var tlsEnd: Date?
+    @State private var count: Int?
     @State private var busy = false
     @State private var crash = Crumb.lastCrash
 
@@ -710,11 +717,11 @@ struct OfflineSection: View {
             if let e = expires { Text("Eingerichtet, Profil gilt bis \(e)").foregroundStyle(.green) }
             if let t = tlsEnd { Text("Installieren offline bis \(t.formatted(date: .numeric, time: .omitted))").foregroundStyle(.green) }
             else if expires != nil { Text("Offline-Installieren noch nicht eingerichtet").foregroundStyle(.orange) }
-            if expires != nil, let n = OfflineLibrary.load()?.apps.count { Text("\(n) Apps offline verfügbar").foregroundStyle(.secondary) }
+            if expires != nil, let n = count { Text("\(n) Apps offline verfügbar").foregroundStyle(.secondary) }
             Button(busy ? "…" : "Einrichten / Aktualisieren") {
                 busy = true
                 Task {
-                    do { try await OfflineKit.fetch(); expires = OfflineKit.expires; tlsEnd = OfflineKit.tlsValid ? OfflineKit.tlsExpiry : nil; model.msg = "Offline-Signieren eingerichtet" }
+                    do { try await OfflineKit.fetch(); refresh(); model.msg = "Offline-Signieren eingerichtet" }
                     catch { model.msg = (error as? OfflineError)?.errorDescription ?? "Server nicht erreichbar. Ist Tailscale an?" }
                     busy = false
                 }
@@ -728,10 +735,18 @@ struct OfflineSection: View {
                 }
             }.disabled(busy)
             if expires != nil {
-                Button("Entfernen", role: .destructive) { OfflineKit.remove(); expires = nil; tlsEnd = nil }
+                Button("Entfernen", role: .destructive) { OfflineKit.remove(); refresh() }
             }
         } header: { Text("Offline signieren") } footer: {
             Text("Ist der Server nicht erreichbar, signiert die App auf dem iPhone: „Installieren“, „Laden“ und „Hochladen“ funktionieren wie sonst. Schlüssel und Profil liegen nur im Schlüsselbund dieses Geräts.")
         }
+        .task { refresh() }
+    }
+
+    /// Keychain and library file are read here, not in the body.
+    private func refresh() {
+        expires = OfflineKit.expires
+        tlsEnd = expires != nil && OfflineKit.tlsValid ? OfflineKit.tlsExpiry : nil
+        count = expires != nil ? OfflineLibrary.load()?.apps.count : nil
     }
 }

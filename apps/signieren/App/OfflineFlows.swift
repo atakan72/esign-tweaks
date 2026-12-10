@@ -56,6 +56,7 @@ enum Pending {
 /// Rename made offline: sent to the server (with the app's other options unchanged) at the next contact.
 struct PendingRename: Codable {
     var id, name: String
+    var renameBundle: Bool?
     static func load() -> [PendingRename] { (try? Data(contentsOf: OfflineLibrary.renamesFile)).flatMap { try? JSONDecoder().decode([PendingRename].self, from: $0) } ?? [] }
     static func save(_ l: [PendingRename]) { try? JSONEncoder().encode(l).write(to: OfflineLibrary.renamesFile, options: .atomic) }
 }
@@ -64,12 +65,21 @@ struct PendingRename: Codable {
 
 extension Server {
     /// Online/offline decision for one action: /api/state with a short timeout.
+    static var lastOK: Date?  // last contact / last failure: no probe within 15 s of either
+    static var lastFail: Date?
+
     static func reachable() async -> Bool {
-        guard let base, let u = URL(string: "/api/state", relativeTo: base) else { return false }
+        if let t = lastOK, Date().timeIntervalSince(t) < 15 { return true }
+        if let t = lastFail, Date().timeIntervalSince(t) < 15 { return false }
+        guard let base, let u = URL(string: "/api/health", relativeTo: base) else { return false }
         var r = URLRequest(url: u, timeoutInterval: 3)
         r.cachePolicy = .reloadIgnoringLocalCacheData
-        guard let (_, resp) = try? await URLSession.shared.data(for: r), let code = (resp as? HTTPURLResponse)?.statusCode else { return false }
-        return (200..<300).contains(code)
+        guard let (_, resp) = try? await URLSession.shared.data(for: r), let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code) else {
+            lastFail = Date(); lastOK = nil
+            return false
+        }
+        lastOK = Date(); lastFail = nil
+        return true
     }
 }
 
@@ -223,15 +233,17 @@ enum OfflineSources {
 
 struct PickRequest: Identifiable { let id: String; let title: String }
 
-struct SharedIPA: Identifiable { let id = UUID(); let url: URL }
+struct SharedIPA: Identifiable { let id = UUID(); let url: URL; var note: String? = nil }
 
 struct ShareSheet: View {
     let url: URL
+    var note: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
+                if let note { Section { Text(note) } }
                 Section {
                     ShareLink("IPA teilen (z. B. für Feather)", item: url)
                 } footer: { Text("Direkt installieren geht erst, wenn unter Gerät → Offline signieren das Installations-Zertifikat eingerichtet ist.") }
@@ -290,8 +302,8 @@ enum Offline {
         do {
             let r = try await work()
             guard OfflineKit.tlsValid else {
-                m.shared = SharedIPA(url: r.ipa)
-                say(m, "Offline-Installieren noch nicht eingerichtet – IPA teilen.")
+                m.shared = SharedIPA(url: r.ipa, note: "Offline-Installieren noch nicht eingerichtet – IPA teilen.")
+                m.uploadText = nil
                 return
             }
             m.uploadText = "Installation wird gestartet …"
@@ -299,8 +311,7 @@ enum Offline {
                 try await LocalInstaller.shared.install(r)
                 say(m, "Installation gestartet – bestätige sie auf dem Home-Bildschirm." + note)
             } catch {
-                m.shared = SharedIPA(url: r.ipa)
-                m.msg = error.localizedDescription
+                m.shared = SharedIPA(url: r.ipa, note: error.localizedDescription)  // one place for the reason: no alert next to the sheet
                 m.uploadText = nil
             }
         } catch {
@@ -402,37 +413,44 @@ enum Offline {
     }
 
     /// Rename without a server: the next offline signing uses it, the server gets it later.
-    static func rename(_ a: AppItem, _ name: String, _ m: Model) {
+    static func rename(_ a: AppItem, _ name: String, _ m: Model, renameBundle: Bool = false) {
         guard OfflineKit.expires != nil else { m.msg = notSetUp; return }
+        var nb: String?
+        if renameBundle {
+            guard let b = BundleName.preview(name, ppq: a.ppq), (try? OfflineSigner.checkReserved(b, allowBoost: false)) != nil else { m.msg = "Aus dem Namen lässt sich keine gültige Bundle-ID bilden."; return }
+            nb = b
+        }
         if var lib = OfflineLibrary.load(), let i = lib.apps.firstIndex(where: { $0.id == a.id }) {
             var o = lib.apps[i].opts ?? OfflineOpts()
             o.name = name
             lib.apps[i].opts = o
+            if let nb { lib.apps[i].target_bundle = nb }
             OfflineLibrary.save(lib)
         }
-        PendingRename.save(PendingRename.load().filter { $0.id != a.id } + [PendingRename(id: a.id, name: name)])
+        PendingRename.save(PendingRename.load().filter { $0.id != a.id } + [PendingRename(id: a.id, name: name, renameBundle: nb != nil ? true : nil)])
         m.msg = "Name gemerkt: Der Server bekommt ihn beim nächsten Kontakt, das nächste Offline-Signieren nutzt ihn schon."
     }
 
     /// Server reachable again: hand the offline-installed source apps over (same PPQ suffix, so their data survives).
     static func syncPending(_ m: Model) async {
         struct Body: Encodable { var source, bundle, name: String; var ppq: String? }
-        let items = Pending.load(), renames = PendingRename.load()
         guard !syncing else { return }
-        await syncLocal(m)
-        guard !items.isEmpty || !renames.isEmpty else { return }
-        syncing = true
+        syncing = true  // before the first await: overlapping loads must not upload twice
         defer { syncing = false }
+        await syncLocal(m)
+        let items = Pending.load(), renames = PendingRename.load()
+        guard !items.isEmpty || !renames.isEmpty else { return }
         var any = false
         for r in renames {
             guard let a = m.state?.apps.first(where: { $0.id == r.id }) else { PendingRename.save(PendingRename.load().filter { $0.id != r.id }); continue }  // app is gone
-            guard let (code, _) = try? await Server.postJSON("/api/apps/\(r.id)/options", OptionsBody(from: a, name: r.name)), (200..<300).contains(code) else { continue }
+            guard let (code, _) = try? await Server.postJSON("/api/apps/\(r.id)/options", OptionsBody(from: a, name: r.name, renameBundle: r.renameBundle == true)) else { continue }  // network error: retry later
+            if code >= 500 { continue }  // server trouble: retry; 2xx and 4xx are final
             PendingRename.save(PendingRename.load().filter { $0.id != r.id })
             any = true
         }
         for p in items {
-            guard let (code, _) = try? await Server.postJSON("/api/source-install", Body(source: p.source, bundle: p.bundle, name: p.title, ppq: p.ppq)),
-                  (200..<300).contains(code) else { continue }
+            guard let (code, _) = try? await Server.postJSON("/api/source-install", Body(source: p.source, bundle: p.bundle, name: p.title, ppq: p.ppq)) else { continue }
+            if code >= 500 { continue }
             Pending.remove(p)
             any = true
         }
@@ -447,6 +465,7 @@ enum Offline {
         await run(m) {
             var plan = OfflinePlan(expectedOrig: l.orig, ppq: l.ppq)
             plan.opts.name = l.name
+            if let b = l.customBundle { try OfflineSigner.checkReserved(b, allowBoost: false); plan.bundle = b }
             plan.dylibs = defaultTweaks(lib)
             if let s = l.source, let sb = l.sourceBundle {
                 let found = try await OfflineSources.find(.init(url: s, bundle: sb, version: nil), lib)
@@ -463,12 +482,32 @@ enum Offline {
         }
     }
 
-    static func renameLocal(_ a: AppItem, _ name: String, _ m: Model) {
+    /// Drops a stuck local row with its kept original and any pending hand-over of the same source app.
+    static func removeLocal(_ a: AppItem, _ m: Model) {
+        guard let l = Local.load().first(where: { "local:" + $0.id == a.id }) else { return }
+        if let s = l.source, let b = l.sourceBundle { Pending.save(Pending.load().filter { !($0.source == s && $0.bundle == b) }) }
+        Local.remove(l)
+        m.locals = Local.load()
+    }
+
+    static func renameLocal(_ a: AppItem, _ name: String, _ m: Model, renameBundle: Bool = false) {
         var all = Local.load()
         guard let i = all.firstIndex(where: { "local:" + $0.id == a.id }) else { return }
+        if renameBundle {
+            guard let b = BundleName.preview(name, ppq: all[i].ppq), (try? OfflineSigner.checkReserved(b, allowBoost: false)) != nil else { m.msg = "Aus dem Namen lässt sich keine gültige Bundle-ID bilden."; return }
+            all[i].customBundle = b
+            all[i].bundle = b
+        }
         all[i].name = name
         Local.save(all)
         m.locals = all
+    }
+
+    /// The server's app for a local one: same device bundle, or (after a bundle rename, once handed over) the same original ID.
+    private static func adopted(_ l: LocalApp, in server: [AppItem]) -> AppItem? {
+        if let a = server.first(where: { ($0.device_bundle ?? $0.bundle ?? "") == l.bundle }) { return a }
+        let handedOver = l.uploaded == true || (l.source != nil && l.customBundle != nil && !Pending.load().contains { $0.source == l.source && $0.bundle == l.sourceBundle })
+        return handedOver ? server.first { $0.orig == l.orig } : nil
     }
 
     /// Server reachable: local apps the server has by now (same device bundle) are dropped with their kept original; uploads whose original is still
@@ -476,13 +515,14 @@ enum Offline {
     static func syncLocal(_ m: Model) async {
         guard !m.offline, let server = m.state?.apps else { return }
         for l in Local.load() {
-            let have = { (a: AppItem) in (a.device_bundle ?? a.bundle ?? "") == l.bundle }
-            if let hit = server.first(where: have) ?? (l.uploaded == true ? server.first { $0.orig == l.orig } : nil) {
-                if let n = l.name, n != hit.title { _ = try? await Server.postJSON("/api/apps/\(hit.id)/options", OptionsBody(from: hit, name: n)) }
+            if let hit = adopted(l, in: server) {
+                if l.name != nil || l.customBundle != nil {
+                    _ = try? await Server.postJSON("/api/apps/\(hit.id)/options", OptionsBody(from: hit, name: l.name ?? hit.title, renameBundle: l.customBundle != nil))
+                }
                 Local.remove(l)
                 continue
             }
-            guard l.uploaded != true, let f = l.ipa, let base = Server.base, var c = URLComponents(url: base.appendingPathComponent("upload"), resolvingAgainstBaseURL: false) else { continue }
+            guard l.uploaded != true, l.rejected != true, let f = l.ipa, let base = Server.base, var c = URLComponents(url: base.appendingPathComponent("upload"), resolvingAgainstBaseURL: false) else { continue }
             if let p = l.ppq { c.queryItems = [URLQueryItem(name: "ppq", value: p)] }
             guard let u = c.url else { continue }
             var r = URLRequest(url: u)
@@ -490,9 +530,10 @@ enum Offline {
             r.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
             let cfg = URLSessionConfiguration.default
             cfg.timeoutIntervalForRequest = 900
-            guard let (_, resp) = try? await URLSession(configuration: cfg).upload(for: r, fromFile: Local.url(f)), let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code) else { continue }
+            guard let (_, resp) = try? await URLSession(configuration: cfg).upload(for: r, fromFile: Local.url(f)), let code = (resp as? HTTPURLResponse)?.statusCode else { continue }  // network error: retry later
+            if code >= 500 { continue }
             var all = Local.load()
-            if let i = all.firstIndex(where: { $0.id == l.id }) { all[i].uploaded = true; Local.save(all) }
+            if let i = all.firstIndex(where: { $0.id == l.id }) { if (200..<300).contains(code) { all[i].uploaded = true } else { all[i].rejected = true }; Local.save(all) }
         }
         m.locals = Local.load()
     }
@@ -524,7 +565,7 @@ extension Model {
     func install(_ a: AppItem) async {
         if a.local == true { await Offline.installLocal(a, self); return }
         guard await Server.reachable() else { await Offline.installLibrary(a.id, self); return }
-        if let u = URL(string: a.install) { await UIApplication.shared.open(u) }
+        if let u = URL(string: a.install) { await UIApplication.shared.open(u); Installed.mark(a.id, a.version) }
         if a.update { _ = try? await Server.post("/api/apps/\(a.id)/seen"); await load() }
     }
 
@@ -534,11 +575,13 @@ extension Model {
     }
 
     /// Name on the home screen: the options call with the app's other options unchanged, or remembered while offline.
-    func rename(_ a: AppItem, _ name: String) async {
+    func rename(_ a: AppItem, _ name: String, renameBundle: Bool = false) async {
         let n = String(name.trimmingCharacters(in: .whitespaces).prefix(60))
-        if a.local == true { Offline.renameLocal(a, n, self); return }
-        if await Server.reachable() { await perform("/api/apps/\(a.id)/options", OptionsBody(from: a, name: n)) }
-        else { Offline.rename(a, n, self) }
+        if a.local == true { Offline.renameLocal(a, n, self, renameBundle: renameBundle); return }
+        if await Server.reachable() {
+            await perform("/api/apps/\(a.id)/options", OptionsBody(from: a, name: n, renameBundle: renameBundle))
+            if renameBundle && msg == nil { Installed.clear(a.id) }  // the new bundle is a new app on the device
+        } else { Offline.rename(a, n, self, renameBundle: renameBundle) }
     }
 
     func fetchLink(_ url: String) async {

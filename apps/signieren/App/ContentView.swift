@@ -107,7 +107,7 @@ struct Netlog: Decodable {
 
 @MainActor
 final class Model: ObservableObject {
-    @Published var state: ServerState?
+    @Published var state: ServerState? = Extras.cachedState()  // the list is there at cold start
     @Published var jobs: [Job] = []
     @Published var error: String?
     @Published var offline = false
@@ -122,6 +122,7 @@ final class Model: ObservableObject {
         do {
             let s = try await Extras.fetchState()
             state = s
+            Server.lastOK = Date(); Server.lastFail = nil
             jobs = (s.jobs ?? []).filter { $0.state == "läuft" }  // finished/failed ones live in "Verlauf"
             error = nil
             offline = false
@@ -130,13 +131,13 @@ final class Model: ObservableObject {
         } catch {
             if state == nil { state = Extras.cachedState() }
             offline = true
+            Server.lastFail = Date(); Server.lastOK = nil
             self.error = "Server nicht erreichbar. Ist Tailscale an?"
         }
     }
 
     @Published var uploadText: String?
     @Published var progress: Double?
-    @Published var notice: String?
     @Published var msg: String?  // errors from the server, shown as an alert
     @Published var pick: PickRequest?  // library app without a source: the user picks its IPA
     @Published var locals = Local.load()  // apps signed on the phone, shown until the server has them
@@ -146,9 +147,9 @@ final class Model: ObservableObject {
         struct R: Decodable { var count: Int }
         do {
             let (code, data) = try await Server.postJSON("/api/install-all", [String: String]())
-            if (200..<300).contains(code), let r = try? JSONDecoder().decode(R.self, from: data) { notice = "\(r.count) Mitteilungen kommen" }
-            else { notice = "Fehlgeschlagen (\(code))." }
-        } catch { notice = "Server nicht erreichbar. Ist Tailscale an?" }
+            if (200..<300).contains(code), let r = try? JSONDecoder().decode(R.self, from: data) { msg = "\(r.count) Mitteilungen kommen" }
+            else { msg = "Fehlgeschlagen (\(code))." }
+        } catch { msg = "Server nicht erreichbar. Ist Tailscale an?" }
     }
 
     /// .ipa opened from Files/Share: PUT the raw file to /upload (the server signs it), then refresh the list.
@@ -169,16 +170,14 @@ final class Model: ObservableObject {
         do {
             let (_, resp) = try await URLSession(configuration: cfg).upload(for: r, fromFile: file, delegate: prog)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            uploadText = (200..<300).contains(code) ? "Wird signiert" : "Fehler \(code) beim Hochladen."
+            guard (200..<300).contains(code) else { msg = "Fehler \(code) beim Hochladen."; uploadText = nil; return }
+            uploadText = "Wird signiert"
         } catch {
-            uploadText = "Hochladen fehlgeschlagen. Ist Tailscale an?"
+            msg = "Hochladen fehlgeschlagen. Ist Tailscale an?"
+            uploadText = nil
             return
         }
-        repeat {
-            await load()
-            try? await Task.sleep(for: .seconds(2))
-        } while jobs.contains { $0.state == "läuft" }
-        finished(failed: state?.jobs?.contains { $0.state == "fehler" } == true)
+        await settle()
         uploadText = nil
     }
 
@@ -199,6 +198,7 @@ struct ContentView: View {
     @StateObject private var m = Model()
     @State private var pickReq: PickRequest?
     @State private var showPick = false
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         TabView(selection: $m.tab) {
@@ -211,7 +211,7 @@ struct ContentView: View {
         .alert("Hinweis", isPresented: Binding(get: { m.msg != nil }, set: { if !$0 { m.msg = nil } })) {
             Button("OK") {}
         } message: { Text(m.msg ?? "") }
-        .sheet(item: $m.shared) { ShareSheet(url: $0.url) }
+        .sheet(item: $m.shared) { ShareSheet(url: $0.url, note: $0.note) }
         .onChange(of: m.pick?.id) { _, _ in
             if let p = m.pick { pickReq = p; m.pick = nil; showPick = true }
         }
@@ -223,6 +223,10 @@ struct ContentView: View {
         .modifier(DeepLinks(m: m))
         .onReceive(NotificationCenter.default.publisher(for: Offline.updateNotification)) { _ in Task { await m.runPendingUpdate() } }
         .task { await m.load(); await m.runPendingUpdate() }
+        .onChange(of: phase) { _, p in
+            guard p == .active else { return }
+            Task { await m.load(); if !m.offline { await SignierenApp.endStaleActivities(running: !m.jobs.isEmpty) } }  // one fetch for the list and the activities
+        }
     }
 }
 
@@ -251,7 +255,7 @@ struct AppsTab: View {
     @State private var confirmResign = false
     @State private var query = ""
     @State private var renaming: AppItem?
-    @State private var newName = ""
+    @State private var removing: AppItem?
 
     private var apps: [AppItem] {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -269,7 +273,6 @@ struct AppsTab: View {
         NavigationStack(path: $m.path) {
             List {
                 OfflineBanner(model: m)
-                if let n = m.notice { Label(n, systemImage: "bell.badge") }
                 if let u = m.uploadText {
                     VStack(alignment: .leading) {
                         Text(u)
@@ -283,7 +286,10 @@ struct AppsTab: View {
                     Picker("Sortierung", selection: $sort) { Text("Neueste").tag("new"); Text("Aktualisiert").tag("upd"); Text("A–Z").tag("az") }.pickerStyle(.segmented)
                     ForEach(apps) { a in
                         Group { if a.local == true { row(a) } else { NavigationLink(value: a.id) { row(a) } } }
-                            .swipeActions { if a.resignable == true { Button("Umbenennen") { startRename(a) }.tint(.orange) } }
+                            .swipeActions {
+                                if a.local == true { Button("Entfernen", role: .destructive) { removing = a } }
+                                if a.resignable == true { Button("Umbenennen") { startRename(a) }.tint(.orange) }
+                            }
                             .contextMenu { if a.resignable == true { Button("Umbenennen", systemImage: "pencil") { startRename(a) } } }
                     }
                 } header: { Text("Apps (\(apps.count))") } footer: {
@@ -302,11 +308,10 @@ struct AppsTab: View {
             .confirmationDialog("Alle Apps neu signieren?", isPresented: $confirmResign, titleVisibility: .visible) {
                 Button("Neu signieren") { Task { await m.run("/api/resign-all") } }
             }
-            .alert("Umbenennen", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-                TextField("Name", text: $newName)
-                Button("Speichern") { if let a = renaming { Task { await m.rename(a, newName) } } }
-                Button("Abbrechen", role: .cancel) {}
-            } message: { Text("Name auf dem Home-Bildschirm") }
+            .sheet(item: $renaming) { RenameSheet(app: $0, m: m) }
+            .confirmationDialog("Lokale App entfernen?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
+                Button("Entfernen", role: .destructive) { if let a = removing { Offline.removeLocal(a, m) } }
+            } message: { Text("Der Eintrag und das gemerkte Original werden gelöscht. Die App auf dem Home-Bildschirm bleibt.") }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     JobsButton(m: m)
@@ -318,7 +323,7 @@ struct AppsTab: View {
         }
     }
 
-    private func startRename(_ a: AppItem) { newName = a.opts?.name?.isEmpty == false ? a.opts!.name! : a.title; renaming = a }
+    private func startRename(_ a: AppItem) { renaming = a }
 
     private func row(_ a: AppItem) -> some View {
         HStack(spacing: 12) {
@@ -340,6 +345,9 @@ struct AppsTab: View {
     }
 }
 
+/// Last tweak catalog: the detail page shows it at once and refreshes it in the background.
+enum TweakCache { static var list: [Tweak] = [] }
+
 struct AppDetail: View {
     let app: AppItem
     @ObservedObject var model: Model
@@ -349,11 +357,14 @@ struct AppDetail: View {
     @State private var value = ""
     @State private var error: String?
     @State private var name: String
+    @State private var bundleOn: Bool
     @Environment(\.openURL) private var openURL
 
     init(app: AppItem, model: Model) {
         self.app = app
         self.model = model
+        _tweaks = State(initialValue: TweakCache.list)
+        _bundleOn = State(initialValue: !Installed.has(app.id))
         _name = State(initialValue: app.opts?.name ?? "")
     }
 
@@ -371,16 +382,17 @@ struct AppDetail: View {
                     Button { UIPasteboard.general.string = bundle; model.msg = "Bundle-ID kopiert" } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.borderless)
                 }
                 if app.resignable == true {
-                    Button("Name speichern") { Task { await model.rename(app, name) } }
+                    Button("Name speichern") { Task { await model.rename(app, name, renameBundle: bundleOn) } }
                         .disabled(name.trimmingCharacters(in: .whitespaces) == (app.opts?.name ?? ""))
                 }
             } header: { Text("Name auf dem Home-Bildschirm") } footer: { Text("Darunter die Bundle-ID auf dem Gerät. „Speichern & neu signieren“ unten übernimmt den Namen ebenfalls.") }
+            BundleRenameSection(app: app, name: name, on: $bundleOn)
             Section {
                 Button("Installieren") { Task { await model.install(app) } }
                 NavigationLink("Netzwerk-Log") { NetlogView(app: app) }
             }
             AppExtras(app: app, model: model)
-            OptionsSections(app: app, model: model, name: $name)
+            OptionsSections(app: app, model: model, name: $name, renameBundle: $bundleOn)
             if let p = privacy {
                 Section("Datenschutz") {
                     if p.trackers.isEmpty {
@@ -421,7 +433,7 @@ struct AppDetail: View {
     }
 
     private func reload() async {
-        tweaks = (try? await Server.get("/api/tweaks", as: [Tweak].self)) ?? tweaks
+        if let t = try? await Server.get("/api/tweaks", as: [Tweak].self) { tweaks = t; TweakCache.list = t }
         privacy = try? await Server.get("/api/apps/\(app.id)/privacy", as: Privacy.self)
     }
 
@@ -438,8 +450,8 @@ struct AppDetail: View {
     }
 
     private func post(_ path: String, _ body: [String: String]) async {
-        do { try await Server.post(path, body); error = nil } catch { self.error = "Fehlgeschlagen." }
-        await model.load()
+        error = nil
+        await model.perform(path, body)  // job follow and a failure alert like the other options
     }
 }
 
@@ -474,5 +486,64 @@ struct NetlogView: View {
 
     private func load() async {
         do { log = try await Server.get("/api/apps/\(app.id)/netlog", as: Netlog.self); failed = false } catch { failed = true }
+    }
+}
+
+/// "Bundle-ID anpassen": switch, live preview of the new ID and the warning for an app that is already installed.
+struct BundleRenameSection: View {
+    let app: AppItem
+    let name: String
+    @Binding var on: Bool
+
+    var body: some View {
+        if app.resignable == true {
+            Section {
+                Toggle("Bundle-ID anpassen", isOn: $on)
+                if on {
+                    if let b = BundleName.preview(name.isEmpty ? app.title : name, ppq: app.ppq) {
+                        Text(b).font(.footnote.monospaced()).textSelection(.enabled)
+                        if (try? OfflineSigner.checkReserved(b, allowBoost: false)) == nil { Text("Diese ID ist reserviert.").font(.footnote).foregroundStyle(.red) }
+                    } else { Text("Aus diesem Namen lässt sich keine ID bilden.").font(.footnote).foregroundStyle(.red) }
+                    if Installed.has(app.id) { Text("Installiert sich als neue App – Daten der alten bleiben in der alten App.").font(.footnote).foregroundStyle(.orange) }
+                }
+            }
+        }
+    }
+}
+
+struct RenameSheet: View {
+    let app: AppItem
+    @ObservedObject var m: Model
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var bundleOn: Bool
+
+    init(app: AppItem, m: Model) {
+        self.app = app
+        self.m = m
+        _name = State(initialValue: app.opts?.name?.isEmpty == false ? app.opts!.name! : app.title)
+        _bundleOn = State(initialValue: !Installed.has(app.id))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Name auf dem Home-Bildschirm") { TextField("Name", text: $name) }
+                BundleRenameSection(app: app, name: name, on: $bundleOn)
+            }
+            .navigationTitle("Umbenennen")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Speichern") {
+                        let n = name, on = bundleOn
+                        dismiss()
+                        Task { await m.rename(app, n, renameBundle: on) }
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }

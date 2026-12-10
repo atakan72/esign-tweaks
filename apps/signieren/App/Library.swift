@@ -4,10 +4,11 @@ import UniformTypeIdentifiers
 
 extension Server {
     /// Any method with an optional body; returns status code and body.
-    static func send(_ method: String, _ path: String, body: Data? = nil, type: String = "application/json") async throws -> (Int, Data) {
+    static func send(_ method: String, _ path: String, body: Data? = nil, type: String = "application/json", timeout: TimeInterval = 60) async throws -> (Int, Data) {
         guard let base else { throw URLError(.badURL) }
         var r = URLRequest(url: URL(string: path, relativeTo: base)!)
         r.httpMethod = method
+        r.timeoutInterval = timeout
         if let body { r.httpBody = body; r.setValue(type, forHTTPHeaderField: "Content-Type") }
         let (d, resp) = try await URLSession.shared.data(for: r)
         return ((resp as? HTTPURLResponse)?.statusCode ?? 0, d)
@@ -41,7 +42,7 @@ extension Model {
     func settle() async {
         await load()
         var ran = false
-        while jobs.contains(where: { $0.state == "läuft" }) {
+        while !offline, jobs.contains(where: { $0.state == "läuft" }) {  // stop when the server drops mid-job
             ran = true
             try? await Task.sleep(for: .seconds(2))
             await load()
@@ -57,12 +58,13 @@ extension Model {
 
 /// The options call resets docs/minver/rm_ext/rm_uisd/jit/boost when missing, so every caller sends the app's current values.
 struct OptionsBody: Encodable {
-    var name: String; var docs, minver, rm_ext, rm_uisd, jit, boost: Bool; var ppq: Bool?
+    var name: String; var docs, minver, rm_ext, rm_uisd, jit, boost: Bool; var ppq: Bool?; var rename_bundle: Bool?  // only sent when on
     var promotion, gamemode, noglass, rm_watch, rm_schemes, inject_ext: Bool; var style: String
 
-    init(from a: AppItem, name: String) {
+    init(from a: AppItem, name: String, renameBundle: Bool = false) {
         let o = a.opts
         self.name = name
+        rename_bundle = renameBundle ? true : nil
         docs = o?.docs ?? false; minver = o?.minver ?? false; rm_ext = o?.rm_ext ?? false; rm_uisd = o?.rm_uisd ?? false
         jit = o?.jit ?? false; boost = o?.boost ?? false; ppq = nil
         promotion = o?.promotion ?? false; gamemode = o?.gamemode ?? false; noglass = o?.noglass ?? false
@@ -77,6 +79,7 @@ struct OptionsSections: View {
     @ObservedObject var model: Model
     @Environment(\.dismiss) private var dismiss
     @Binding var name: String
+    @Binding var renameBundle: Bool
     @State private var docs: Bool
     @State private var minver: Bool
     @State private var rmExt: Bool
@@ -97,10 +100,11 @@ struct OptionsSections: View {
     @State private var link: SharedLink?
     @State private var confirmDelete = false
 
-    init(app: AppItem, model: Model, name: Binding<String>) {
+    init(app: AppItem, model: Model, name: Binding<String>, renameBundle: Binding<Bool>) {
         self.app = app
         self.model = model
         _name = name
+        _renameBundle = renameBundle
         let o = app.opts
         _docs = State(initialValue: o?.docs ?? false)
         _minver = State(initialValue: o?.minver ?? false)
@@ -216,7 +220,7 @@ struct OptionsSections: View {
     }
 
     private func save(_ withPPQ: Bool) {
-        var b = OptionsBody(from: app, name: name)
+        var b = OptionsBody(from: app, name: name, renameBundle: renameBundle && name.trimmingCharacters(in: .whitespaces) != (app.opts?.name ?? ""))
         b.docs = docs; b.minver = minver; b.rm_ext = rmExt; b.jit = jit; b.boost = boost; b.ppq = withPPQ ? ppq : nil
         b.promotion = promotion; b.gamemode = gamemode; b.noglass = noglass; b.rm_watch = rmWatch; b.rm_schemes = rmSchemes; b.inject_ext = injectExt; b.style = style
         Task { await model.perform(path + "/options", b) }

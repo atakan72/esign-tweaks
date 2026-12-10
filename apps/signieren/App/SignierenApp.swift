@@ -10,6 +10,7 @@ struct SignierenApp: App {
     private let location = CLLocationManager()
 
     init() {
+        URLCache.shared = URLCache(memoryCapacity: 50 << 20, diskCapacity: 300 << 20)  // ~1600 source icons
         location.requestWhenInUseAuthorization()  // the widget may only read the location once the app has it
         Task { for await t in Activity<JobAttributes>.pushToStartTokenUpdates { try? await Server.post("/api/la", ["kind": "start", "token": t.hex]) } }
         // activities that already exist at launch, then every new one: report the update token as early as possible
@@ -22,9 +23,8 @@ struct SignierenApp: App {
     }
 
     /// The server ends activities by push; if that never arrived and nothing runs any more, end them here.
-    private static func endStaleActivities() async {
-        guard let s = try? await Server.get("/api/state", as: ServerState.self),
-              !(s.jobs ?? []).contains(where: { $0.state == "läuft" }) else { return }
+    static func endStaleActivities(running: Bool) async {
+        guard !running else { return }
         for a in Activity<JobAttributes>.activities {
             let done = JobAttributes.ContentState(title: a.content.state.title, state: "fertig")
             await a.end(ActivityContent(state: done, staleDate: nil), dismissalPolicy: .immediate)
@@ -36,7 +36,6 @@ struct SignierenApp: App {
     var body: some Scene {
         WindowGroup { ContentView().preferredColorScheme(.dark).modifier(AppLock()) }
             .onChange(of: phase) { _, p in
-                if p == .active { Task { await Self.endStaleActivities() } }
                 if p == .background { Background.schedule() }
             }
     }
@@ -103,7 +102,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        [.list]  // in the app the alert is enough; a banner next to it would double it
     }
 
     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {

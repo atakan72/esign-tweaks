@@ -16,7 +16,7 @@ enum Extras {
 
     /// GET /api/state; the raw answer is kept on disk for offline use.
     static func fetchState() async throws -> ServerState {
-        let (code, data) = try await Server.send("GET", "/api/state")
+        let (code, data) = try await Server.send("GET", "/api/state", timeout: 8)
         guard (200..<300).contains(code) else { throw URLError(.badServerResponse) }
         let s = try JSONDecoder().decode(ServerState.self, from: data)
         try? data.write(to: cacheFile)

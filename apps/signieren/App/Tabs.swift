@@ -41,7 +41,7 @@ struct SourcesView: View {
 
     private struct Row: Identifiable { let s: Source; let a: SourceApp; var id: String { s.url + a.bundle } }
 
-    private var rows: [Row] {
+    private var computedRows: [Row] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         let all = (data?.sources ?? []).filter { chip.isEmpty || $0.url == chip }.flatMap { s in
             s.apps.filter { q.isEmpty || "\($0.name) \($0.subtitle ?? "") \($0.dev ?? "")".lowercased().contains(q) }.map { Row(s: s, a: $0) }
@@ -55,6 +55,7 @@ struct SourcesView: View {
     }
 
     var body: some View {
+        let rows = computedRows  // once per body
         NavigationStack {
             List {
                 OfflineHint(model: model)

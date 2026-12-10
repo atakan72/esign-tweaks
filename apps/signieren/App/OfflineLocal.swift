@@ -14,6 +14,8 @@ struct LocalApp: Codable, Identifiable {
     var icon: String?  // https icon of a source app
     var ipa: String?  // uploads and links: file name of the kept ORIGINAL (unsigned) IPA
     var uploaded: Bool?  // the original went to the server, waiting for its library entry
+    var rejected: Bool?  // the server refused the upload (4xx): no more tries, remove the row by hand
+    var customBundle: String?  // set by a rename with "Bundle-ID anpassen"
     var added: Double
 
     /// The row for the Apps list (same type as a server app, id prefixed "local:").
@@ -60,4 +62,35 @@ enum Local {
 
     static func url(_ name: String) -> URL { origDir.appendingPathComponent(name) }
     static func drop(_ name: String) { try? FileManager.default.removeItem(at: origDir.appendingPathComponent(name)) }
+}
+
+/// Apps this device installed through Signieren (any way), so a rename knows whether a new bundle ID makes a second app.
+enum Installed {
+    private static let key = "offlineInstalled"
+    static func has(_ id: String) -> Bool { id.hasPrefix("local:") || (UserDefaults.standard.dictionary(forKey: key)?[id] != nil) }
+    static func mark(_ id: String, _ version: String) {
+        var d = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        if d[id] == nil { d[id] = version; UserDefaults.standard.set(d, forKey: key) }
+    }
+    static func clear(_ id: String) {
+        var d = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        d[id] = nil
+        UserDefaults.standard.set(d, forKey: key)
+    }
+}
+
+/// com.atakan.<name as lowercase letters and digits, umlauts transliterated> (+ the app's PPQ): a preview of what the server forms.
+enum BundleName {
+    static func slug(_ name: String) -> String {
+        var s = name.lowercased()
+        for (a, b) in [("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")] { s = s.replacingOccurrences(of: a, with: b) }
+        s = s.folding(options: .diacriticInsensitive, locale: nil)
+        return String(String.UnicodeScalarView(s.unicodeScalars.filter { ("a"..."z").contains($0) || ("0"..."9").contains($0) }))
+    }
+
+    static func preview(_ name: String, ppq: String?) -> String? {
+        let s = slug(name)
+        guard !s.isEmpty else { return nil }
+        return "com.atakan." + s + ((ppq ?? "").isEmpty ? "" : "." + (ppq ?? ""))
+    }
 }
