@@ -75,6 +75,8 @@ struct SourcesView: View {
                                 Text(a.name).font(.headline).lineLimit(1)
                                 Text(a.subtitle?.isEmpty == false ? a.subtitle! : (a.dev ?? "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 Text((a.version ?? "") + ((a.size ?? 0) > 0 ? " · \(Int((a.size ?? 0) / 1_048_576)) MB" : "")).font(.caption2).foregroundStyle(.secondary)
+                                Text(a.bundle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                if !a.bundle.hasPrefix("gh:") { Text("→ " + OfflineSigner.preview(a.bundle, ppq: model.state?.status.ppq_default == true)).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                             }
                             Spacer()
                             if have.contains(a.bundle) {

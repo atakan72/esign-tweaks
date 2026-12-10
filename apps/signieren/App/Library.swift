@@ -55,8 +55,20 @@ extension Model {
     func finished(failed: Bool) { self.failed = failed; done += 1 }
 }
 
-private struct OptionsBody: Encodable { var name: String; var docs, minver, rm_ext, jit, boost: Bool; var ppq: Bool?
-    var promotion, gamemode, noglass, rm_watch, rm_schemes, inject_ext: Bool; var style: String }
+/// The options call resets docs/minver/rm_ext/rm_uisd/jit/boost when missing, so every caller sends the app's current values.
+struct OptionsBody: Encodable {
+    var name: String; var docs, minver, rm_ext, rm_uisd, jit, boost: Bool; var ppq: Bool?
+    var promotion, gamemode, noglass, rm_watch, rm_schemes, inject_ext: Bool; var style: String
+
+    init(from a: AppItem, name: String) {
+        let o = a.opts
+        self.name = name
+        docs = o?.docs ?? false; minver = o?.minver ?? false; rm_ext = o?.rm_ext ?? false; rm_uisd = o?.rm_uisd ?? false
+        jit = o?.jit ?? false; boost = o?.boost ?? false; ppq = nil
+        promotion = o?.promotion ?? false; gamemode = o?.gamemode ?? false; noglass = o?.noglass ?? false
+        rm_watch = o?.rm_watch ?? false; rm_schemes = o?.rm_schemes ?? false; inject_ext = o?.inject_ext ?? false; style = o?.style ?? ""
+    }
+}
 private struct SharedLink: Identifiable { let id = UUID(); let url: URL }
 
 /// Everything the web page's app sheet has beyond tweaks/privacy: options, icon, tweak file, duplicate, rollback, share, delete.
@@ -64,7 +76,7 @@ struct OptionsSections: View {
     let app: AppItem
     @ObservedObject var model: Model
     @Environment(\.dismiss) private var dismiss
-    @State private var name: String
+    @Binding var name: String
     @State private var docs: Bool
     @State private var minver: Bool
     @State private var rmExt: Bool
@@ -85,11 +97,11 @@ struct OptionsSections: View {
     @State private var link: SharedLink?
     @State private var confirmDelete = false
 
-    init(app: AppItem, model: Model) {
+    init(app: AppItem, model: Model, name: Binding<String>) {
         self.app = app
         self.model = model
+        _name = name
         let o = app.opts
-        _name = State(initialValue: o?.name ?? "")
         _docs = State(initialValue: o?.docs ?? false)
         _minver = State(initialValue: o?.minver ?? false)
         _rmExt = State(initialValue: o?.rm_ext ?? false)
@@ -111,7 +123,6 @@ struct OptionsSections: View {
     var body: some View {
         if app.resignable == true {
             Section("Optionen") {
-                TextField("Name", text: $name, prompt: Text(app.title))
                 PhotosPicker("Icon ändern", selection: $photo, matching: .images)
                     .onChange(of: photo) { _, item in
                         guard let item else { return }
@@ -205,8 +216,9 @@ struct OptionsSections: View {
     }
 
     private func save(_ withPPQ: Bool) {
-        let b = OptionsBody(name: name, docs: docs, minver: minver, rm_ext: rmExt, jit: jit, boost: boost, ppq: withPPQ ? ppq : nil,
-                            promotion: promotion, gamemode: gamemode, noglass: noglass, rm_watch: rmWatch, rm_schemes: rmSchemes, inject_ext: injectExt, style: style)
+        var b = OptionsBody(from: app, name: name)
+        b.docs = docs; b.minver = minver; b.rm_ext = rmExt; b.jit = jit; b.boost = boost; b.ppq = withPPQ ? ppq : nil
+        b.promotion = promotion; b.gamemode = gamemode; b.noglass = noglass; b.rm_watch = rmWatch; b.rm_schemes = rmSchemes; b.inject_ext = injectExt; b.style = style
         Task { await model.perform(path + "/options", b) }
     }
 

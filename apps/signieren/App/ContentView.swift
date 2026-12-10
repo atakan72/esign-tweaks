@@ -13,7 +13,7 @@ struct Flex: Decodable {
 }
 
 struct AppItem: Decodable, Identifiable {
-    struct Opts: Decodable { var dylibs: [String]?; var name: String?; var docs, minver, rm_ext, jit, boost, ppq, promotion, gamemode, noglass, rm_watch, rm_schemes, inject_ext: Bool?; var style: String? }
+    struct Opts: Decodable { var dylibs: [String]?; var name: String?; var docs, minver, rm_ext, rm_uisd, jit, boost, ppq, promotion, gamemode, noglass, rm_watch, rm_schemes, inject_ext: Bool?; var style: String? }
     var id: String
     var title: String
     var version: String
@@ -231,6 +231,8 @@ struct AppsTab: View {
     @AppStorage("sort") private var sort = "new"
     @State private var confirmResign = false
     @State private var query = ""
+    @State private var renaming: AppItem?
+    @State private var newName = ""
 
     private var apps: [AppItem] {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -256,6 +258,8 @@ struct AppsTab: View {
                 Section {
                     ForEach(apps) { a in
                         NavigationLink(value: a.id) { row(a) }
+                            .swipeActions { if a.resignable == true { Button("Umbenennen") { startRename(a) }.tint(.orange) } }
+                            .contextMenu { if a.resignable == true { Button("Umbenennen", systemImage: "pencil") { startRename(a) } } }
                     }
                 } header: { Text("Apps (\(apps.count))") } footer: {
                     Text("Bibliothek: \(bytes((m.state?.apps ?? []).reduce(0) { $0 + ($1.size ?? 0) }))")
@@ -273,6 +277,11 @@ struct AppsTab: View {
             .confirmationDialog("Alle Apps neu signieren?", isPresented: $confirmResign, titleVisibility: .visible) {
                 Button("Neu signieren") { Task { await m.run("/api/resign-all") } }
             }
+            .alert("Umbenennen", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Name", text: $newName)
+                Button("Speichern") { if let a = renaming { Task { await m.rename(a, newName) } } }
+                Button("Abbrechen", role: .cancel) {}
+            } message: { Text("Name auf dem Home-Bildschirm") }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
@@ -291,6 +300,8 @@ struct AppsTab: View {
         }
     }
 
+    private func startRename(_ a: AppItem) { newName = a.opts?.name?.isEmpty == false ? a.opts!.name! : a.title; renaming = a }
+
     private func row(_ a: AppItem) -> some View {
         HStack(spacing: 12) {
             AsyncImage(url: iconURL(a)) { $0.resizable() } placeholder: {
@@ -299,6 +310,7 @@ struct AppsTab: View {
             VStack(alignment: .leading) {
                 Text(a.title).font(.headline)
                 Text(a.update ? "Update \(a.version)" : a.version).font(.caption).foregroundStyle(a.update ? .green : .secondary)
+                Text(a.device_bundle ?? a.bundle ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             Button("Installieren") { Task { await m.install(a) } }
@@ -315,7 +327,14 @@ struct AppDetail: View {
     @State private var asking: Tweak?
     @State private var value = ""
     @State private var error: String?
+    @State private var name: String
     @Environment(\.openURL) private var openURL
+
+    init(app: AppItem, model: Model) {
+        self.app = app
+        self.model = model
+        _name = State(initialValue: app.opts?.name ?? "")
+    }
 
     private func isOn(_ t: Tweak) -> Bool { app.opts?.dylibs?.contains("\(t.id).dylib") ?? false }
 
@@ -323,11 +342,24 @@ struct AppDetail: View {
         List {
             if let error { Text(error).foregroundStyle(.red) }
             Section {
+                if app.resignable == true { TextField("Name", text: $name, prompt: Text(app.title)) }
+                let bundle = app.device_bundle ?? app.bundle ?? "–"
+                HStack {
+                    Text(bundle).font(.footnote.monospaced()).textSelection(.enabled)
+                    Spacer()
+                    Button { UIPasteboard.general.string = bundle; model.msg = "Bundle-ID kopiert" } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.borderless)
+                }
+                if app.resignable == true {
+                    Button("Name speichern") { Task { await model.rename(app, name) } }
+                        .disabled(name.trimmingCharacters(in: .whitespaces) == (app.opts?.name ?? ""))
+                }
+            } header: { Text("Name auf dem Home-Bildschirm") } footer: { Text("Darunter die Bundle-ID auf dem Gerät. „Speichern & neu signieren“ unten übernimmt den Namen ebenfalls.") }
+            Section {
                 Button("Installieren") { Task { await model.install(app) } }
                 NavigationLink("Netzwerk-Log") { NetlogView(app: app) }
             }
             AppExtras(app: app, model: model)
-            OptionsSections(app: app, model: model)
+            OptionsSections(app: app, model: model, name: $name)
             if let p = privacy {
                 Section("Datenschutz") {
                     if p.trackers.isEmpty {

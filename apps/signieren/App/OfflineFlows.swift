@@ -40,6 +40,7 @@ struct OfflineLibrary: Codable {
     static func remove() { try? FileManager.default.removeItem(at: file) }
 
     static var pendingFile: URL { dir.appendingPathComponent("pending.json") }
+    static var renamesFile: URL { dir.appendingPathComponent("pending-renames.json") }
 }
 
 /// Apps installed offline from a source: the server adopts them at the next contact (same PPQ suffix, so the data survives).
@@ -50,6 +51,13 @@ enum Pending {
     static func save(_ l: [PendingApp]) { try? JSONEncoder().encode(l).write(to: OfflineLibrary.pendingFile, options: .atomic) }
     static func add(_ p: PendingApp) { save(load().filter { !($0.source == p.source && $0.bundle == p.bundle) } + [p]) }
     static func remove(_ p: PendingApp) { save(load().filter { !($0.source == p.source && $0.bundle == p.bundle) }) }
+}
+
+/// Rename made offline: sent to the server (with the app's other options unchanged) at the next contact.
+struct PendingRename: Codable {
+    var id, name: String
+    static func load() -> [PendingRename] { (try? Data(contentsOf: OfflineLibrary.renamesFile)).flatMap { try? JSONDecoder().decode([PendingRename].self, from: $0) } ?? [] }
+    static func save(_ l: [PendingRename]) { try? JSONEncoder().encode(l).write(to: OfflineLibrary.renamesFile, options: .atomic) }
 }
 
 // MARK: network (https only)
@@ -364,14 +372,33 @@ enum Offline {
         do { await signNew(m, ipa: try await fetchIPA(m, u), delete: true) } catch { m.msg = error.localizedDescription; m.uploadText = nil }
     }
 
+    /// Rename without a server: the next offline signing uses it, the server gets it later.
+    static func rename(_ a: AppItem, _ name: String, _ m: Model) {
+        guard OfflineKit.expires != nil else { m.msg = notSetUp; return }
+        if var lib = OfflineLibrary.load(), let i = lib.apps.firstIndex(where: { $0.id == a.id }) {
+            var o = lib.apps[i].opts ?? OfflineOpts()
+            o.name = name
+            lib.apps[i].opts = o
+            OfflineLibrary.save(lib)
+        }
+        PendingRename.save(PendingRename.load().filter { $0.id != a.id } + [PendingRename(id: a.id, name: name)])
+        m.msg = "Name gemerkt: Der Server bekommt ihn beim nächsten Kontakt, das nächste Offline-Signieren nutzt ihn schon."
+    }
+
     /// Server reachable again: hand the offline-installed source apps over (same PPQ suffix, so their data survives).
     static func syncPending(_ m: Model) async {
         struct Body: Encodable { var source, bundle, name: String; var ppq: String? }
-        let items = Pending.load()
-        guard !items.isEmpty, !syncing else { return }
+        let items = Pending.load(), renames = PendingRename.load()
+        guard !items.isEmpty || !renames.isEmpty, !syncing else { return }
         syncing = true
         defer { syncing = false }
         var any = false
+        for r in renames {
+            guard let a = m.state?.apps.first(where: { $0.id == r.id }) else { PendingRename.save(PendingRename.load().filter { $0.id != r.id }); continue }  // app is gone
+            guard let (code, _) = try? await Server.postJSON("/api/apps/\(r.id)/options", OptionsBody(from: a, name: r.name)), (200..<300).contains(code) else { continue }
+            PendingRename.save(PendingRename.load().filter { $0.id != r.id })
+            any = true
+        }
         for p in items {
             guard let (code, _) = try? await Server.postJSON("/api/source-install", Body(source: p.source, bundle: p.bundle, name: p.title, ppq: p.ppq)),
                   (200..<300).contains(code) else { continue }
@@ -413,6 +440,13 @@ extension Model {
     func installSource(_ s: Source, _ a: SourceApp) async {
         if await Server.reachable() { await perform("/api/source-install", ["source": s.url, "bundle": a.bundle, "name": a.name]) }
         else { await Offline.loadNew(self, source: s.url, app: a) }
+    }
+
+    /// Name on the home screen: the options call with the app's other options unchanged, or remembered while offline.
+    func rename(_ a: AppItem, _ name: String) async {
+        let n = String(name.trimmingCharacters(in: .whitespaces).prefix(60))
+        if await Server.reachable() { await perform("/api/apps/\(a.id)/options", OptionsBody(from: a, name: n)) }
+        else { Offline.rename(a, n, self) }
     }
 
     func fetchLink(_ url: String) async {
