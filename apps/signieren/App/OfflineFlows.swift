@@ -159,7 +159,7 @@ enum OfflineSources {
         return apps.compactMap { a in
             let v = (a["versions"] as? [[String: Any]])?.first ?? [:]
             guard let url = (v["downloadURL"] as? String) ?? (a["downloadURL"] as? String), url.hasPrefix("https://"),
-                  let b = a["bundleIdentifier"] as? String, a["beta"] as? Bool != true, b != "com.rileytestut.AltStore", seen.insert(b).inserted else { return nil }
+                  let b = a["bundleIdentifier"] as? String, !b.hasPrefix("gh:"), a["beta"] as? Bool != true, b != "com.rileytestut.AltStore", seen.insert(b).inserted else { return nil }
             return SourceApp(name: a["name"] as? String ?? "?", bundle: b, dev: a["developerName"] as? String ?? "", subtitle: a["subtitle"] as? String ?? "",
                              icon: a["iconURL"] as? String ?? "", version: (v["version"] as? String) ?? (a["version"] as? String) ?? "",
                              size: (v["size"] as? Double) ?? (a["size"] as? Double) ?? 0, url: url)
@@ -346,7 +346,7 @@ enum Offline {
             let file = try await fetchIPA(m, url)
             defer { try? FileManager.default.removeItem(at: file) }
             var plan = OfflinePlan(ppq: ppq)
-            plan.expectedOrig = app.bundle.hasPrefix("gh:") ? nil : app.bundle
+            plan.expectedOrig = source == OfflineSources.gh ? nil : app.bundle  // by origin, not by the (source-controlled) ID string
             plan.dylibs = defaultTweaks(lib)
             let r = try await OfflineSigner.sign(ipa: file, plan: plan, status: status(m))
             Pending.add(PendingApp(source: source, bundle: app.bundle, title: app.name, ppq: ppq))
