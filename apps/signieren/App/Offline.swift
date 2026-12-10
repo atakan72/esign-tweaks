@@ -62,10 +62,37 @@ enum OfflineKit {
     static var tlsExpiry: Date? { tlsLeaf().flatMap(OfflineTLS.notAfter) }
     static var tlsValid: Bool { (tlsExpiry ?? .distantPast) > Date() }
 
+    /// Pairing token (from the QR code at the server): own Keychain item, never shown, never logged.
+    private static func put(_ n: String, _ v: String) -> Bool {
+        SecItemDelete(query(n) as CFDictionary)
+        var q = query(n)
+        q[kSecValueData as String] = Data(v.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func pair(_ token: String) -> Bool {
+        guard (16...64).contains(token.count), token.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return false }
+        return put("pair", token)
+    }
+
+    private static let unpaired = "Nicht gekoppelt – am Surface 127.0.0.1:8790/pair öffnen und mit der Kamera scannen"
+    /// Shown in the Gerät section after a 401 (also from the silent refresh); cleared by the next success.
+    private(set) static var pairLine: String?
+
     /// GET /api/offline-kit and store it.
     static func fetch() async throws {
-        let (code, d) = try await Server.send("GET", "/api/offline-kit")
+        let token = load("pair")
+        let (code, d) = try await Server.send("GET", "/api/offline-kit", headers: token.map { ["X-Kit-Token": $0] } ?? [:])
+        if code == 401 {
+            struct E: Decodable { var error: String?; var msg: String? }
+            let e = try? JSONDecoder().decode(E.self, from: d)
+            if token != nil { SecItemDelete(query("pair") as CFDictionary) }  // 401 after a pairing: the server rotated it
+            pairLine = e?.msg ?? unpaired
+            throw OfflineError(pairLine ?? unpaired)
+        }
         if let e = Server.failure(code, d) { throw OfflineError(e) }
+        pairLine = nil
         try save(try JSONDecoder().decode(Kit.self, from: d))
         struct Box: Decodable { var library: OfflineLibrary? }
         if let lib = (try? JSONDecoder().decode(Box.self, from: d))?.library { OfflineLibrary.save(lib) }
@@ -160,6 +187,17 @@ struct OfflinePlan {
 }
 
 enum OfflineSigner {
+    /// The profile's Entitlements with keychain-access-groups replaced by [TEAMID.targetBundle].
+    static func isolatedEntitlements(profile: Data, bundle: String) throws -> Data {
+        guard let s = profile.range(of: Data("<?xml".utf8)), let e = profile.range(of: Data("</plist>".utf8)), s.lowerBound < e.upperBound,
+              let plist = try PropertyListSerialization.propertyList(from: profile[s.lowerBound..<e.upperBound], format: nil) as? [String: Any],
+              var ents = plist["Entitlements"] as? [String: Any], let team = (plist["TeamIdentifier"] as? [String])?.first else {
+            throw OfflineError("Profil nicht lesbar – unter „Gerät“ neu einrichten.")
+        }
+        ents["keychain-access-groups"] = [team + "." + bundle]
+        return try PropertyListSerialization.data(fromPropertyList: ents, format: .xml, options: 0)
+    }
+
     private static let zipReady: Void = Zip.addCustomFileExtension("ipa")
     struct Result { var ipa: URL; var bundle: String; var name: String; var version: String; var orig: String }
 
@@ -344,7 +382,15 @@ enum OfflineSigner {
         // The Zsign package takes one profile, so everything uses the wildcard profile (the server's own fallback for
         // apps whose nested bundles have no explicit profile). Zsign renames extensions by the main ID's prefix.
         // The PEM key goes in as "p12" with an empty password; the certificate comes from the profile.
-        guard Zsign.sign(appPath: app.path, provisionPath: provFile.path, p12Path: keyFile.path, p12Password: "",
+        // Keychain isolation: the wildcard profile would give the app (and its extensions) keychain-access-groups TEAM.*, i.e. access to the Keychain
+        // of every Signieren build. Zsign takes one entitlements file for the app and all nested bundles, so they share the one group TEAM.<bundle>.
+        var entPath = ""
+        if !bundle.lowercased().hasPrefix("com.atakan.signieren") {
+            let entFile = secrets.appendingPathComponent("e.plist")
+            try isolatedEntitlements(profile: prov, bundle: bundle).write(to: entFile, options: .completeFileProtection)
+            entPath = entFile.path
+        }
+        guard Zsign.sign(appPath: app.path, provisionPath: provFile.path, p12Path: keyFile.path, p12Password: "", entitlementsPath: entPath,
                          customIdentifier: bundle, customName: name, completion: { _ in }) else {  // zsign.mm calls the block unconditionally: nil = crash
             throw OfflineError("Signieren fehlgeschlagen (Profil abgelaufen? Unter „Gerät“ neu einrichten).")
         }
@@ -705,6 +751,7 @@ struct OfflineSection: View {
     @State private var expires: String?
     @State private var tlsEnd: Date?
     @State private var count: Int?
+    @State private var pairLine: String?
     @State private var busy = false
     @State private var crash = Crumb.lastCrash
 
@@ -714,6 +761,7 @@ struct OfflineSection: View {
                 Label("Letzter Offline-Versuch abgestürzt bei: \(c)", systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                 Button("Meldung ausblenden") { crash = nil }
             }
+            if let p = pairLine { Label(p, systemImage: "qrcode.viewfinder").foregroundStyle(.orange) }
             if let e = expires { Text("Eingerichtet, Profil gilt bis \(e)").foregroundStyle(.green) }
             if let t = tlsEnd { Text("Installieren offline bis \(t.formatted(date: .numeric, time: .omitted))").foregroundStyle(.green) }
             else if expires != nil { Text("Offline-Installieren noch nicht eingerichtet").foregroundStyle(.orange) }
@@ -745,6 +793,7 @@ struct OfflineSection: View {
 
     /// Keychain and library file are read here, not in the body.
     private func refresh() {
+        pairLine = OfflineKit.pairLine
         expires = OfflineKit.expires
         tlsEnd = expires != nil && OfflineKit.tlsValid ? OfflineKit.tlsExpiry : nil
         count = expires != nil ? OfflineLibrary.load()?.apps.count : nil

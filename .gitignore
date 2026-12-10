@@ -7,3 +7,4 @@ apps/signieren/*/Info.plist
 apps/signieren/Blocker/blockerList.json
 shots/
 .claude/worktrees/
+.claude/

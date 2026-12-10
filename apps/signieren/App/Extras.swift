@@ -80,6 +80,11 @@ extension Model {
         switch u.host {
         case "app": open(arg)
         case "tab": if ["apps", "quellen", "hochladen", "geraet"].contains(arg) { tab = arg }
+        case "pair":
+            let t = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "t" }?.value ?? ""
+            guard OfflineKit.pair(t) else { msg = "Ungültiger Kopplungscode."; return }
+            msg = "Gekoppelt"
+            Task { try? await OfflineKit.fetch() }
         case "add":
             let v = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "url" }?.value
             if let v, ["http", "https"].contains(URL(string: v)?.scheme) { addURL = v }

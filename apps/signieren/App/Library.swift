@@ -4,11 +4,12 @@ import UniformTypeIdentifiers
 
 extension Server {
     /// Any method with an optional body; returns status code and body.
-    static func send(_ method: String, _ path: String, body: Data? = nil, type: String = "application/json", timeout: TimeInterval = 60) async throws -> (Int, Data) {
+    static func send(_ method: String, _ path: String, body: Data? = nil, type: String = "application/json", timeout: TimeInterval = 60, headers: [String: String] = [:]) async throws -> (Int, Data) {
         guard let base else { throw URLError(.badURL) }
         var r = URLRequest(url: URL(string: path, relativeTo: base)!)
         r.httpMethod = method
         r.timeoutInterval = timeout
+        for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
         if let body { r.httpBody = body; r.setValue(type, forHTTPHeaderField: "Content-Type") }
         let (d, resp) = try await URLSession.shared.data(for: r)
         return ((resp as? HTTPURLResponse)?.statusCode ?? 0, d)
