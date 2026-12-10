@@ -1,3 +1,4 @@
+import CryptoKit
 import Network
 import Security
 import SwiftUI
@@ -26,7 +27,10 @@ enum OfflineKit {
     }
 
     static func save(_ k: Kit) throws {
-        for (n, v) in [("key", k.key), ("cert", k.cert), ("profile", k.profile), ("expires", k.expires)] {
+        var items = [("key", k.key), ("cert", k.cert), ("profile", k.profile), ("expires", k.expires)]
+        if let t = k.tls { items += [("tls_host", t.host), ("tls_cert", t.cert), ("tls_key", t.key)] }
+        else { ["tls_host", "tls_cert", "tls_key"].forEach { SecItemDelete(query($0) as CFDictionary) } }
+        for (n, v) in items {
             SecItemDelete(query(n) as CFDictionary)
             var q = query(n)
             q[kSecValueData as String] = Data(v.utf8)
@@ -50,6 +54,11 @@ enum OfflineKit {
     static func remove() { names.forEach { SecItemDelete(query($0) as CFDictionary) } }
 
     static var expires: String? { load("expires") }
+
+    static func tlsLeaf() -> Data? { load("tls_cert").flatMap { OfflineTLS.blocks($0, "CERTIFICATE").first } }
+    /// When the local-install certificate ends; nil when the kit has none.
+    static var tlsExpiry: Date? { tlsLeaf().flatMap(OfflineTLS.notAfter) }
+    static var tlsValid: Bool { (tlsExpiry ?? .distantPast) > Date() }
 
     /// GET /api/offline-kit and store it.
     static func fetch() async throws {
@@ -195,19 +204,11 @@ enum OfflineSigner {
     }
 }
 
-// MARK: Install via local HTTPS server (itms-services), certificate from backloop.dev like Feather
+// MARK: Install via local HTTPS server (itms-services); certificate + host come from the offline kit
 
 final class LocalInstaller {
     static let shared = LocalInstaller()
 
-    private struct Pack: Decodable {
-        struct Info: Decodable { struct Domains: Decodable { var commonName: String }; var domains: Domains; var notAfter: String }
-        var cert: String, key1: String, key2: String
-        var ca: String?
-        var info: Info
-    }
-
-    private static let label = "signieren-local-tls"
     private var listener: NWListener?
     private var background = UIBackgroundTaskIdentifier.invalid
     private let queue = DispatchQueue(label: "local-installer")
@@ -215,26 +216,18 @@ final class LocalInstaller {
     /// Serves the IPA on 127.0.0.1 and opens the itms-services link. Throws a German message when that is not possible.
     func install(_ r: OfflineSigner.Result) async throws {
         stop()
-        let (data, _) = try await URLSession.shared.data(from: URL(string: "https://backloop.dev/pack.json")!)
-        let pack = try JSONDecoder().decode(Pack.self, from: data)
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let end = f.date(from: pack.info.notAfter), end < Date() {
-            throw OfflineError("Das Zertifikat von backloop.dev ist abgelaufen. Teile die IPA und öffne sie in Feather.")
+        guard let host = OfflineKit.load("tls_host"), let leaf = OfflineKit.tlsLeaf(), OfflineKit.tlsValid,
+              let pem = OfflineKit.load("tls_cert"), let key = OfflineKit.load("tls_key").flatMap(OfflineTLS.secKey) else {
+            throw OfflineError("Offline-Installieren ist nicht eingerichtet oder abgelaufen. Teile die IPA und öffne sie in Feather.")
         }
-        let host = pack.info.domains.commonName.replacingOccurrences(of: "*", with: "local")
-        let certs = Self.der(pack.cert, "CERTIFICATE") + Self.der(pack.ca ?? "", "CERTIFICATE")
-        guard let leaf = certs.first, let pkcs1 = Self.der(pack.key1 + pack.key2, "PRIVATE KEY").first.flatMap(Self.pkcs1) else {
-            throw OfflineError("Zertifikat von backloop.dev nicht lesbar.")
-        }
-        let identity = try Self.identity(cert: leaf, key: pkcs1)
-        let chain = certs.dropFirst().compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+        let identity = try OfflineTLS.identity(cert: leaf, key: key)
+        let chain = OfflineTLS.blocks(pem, "CERTIFICATE").dropFirst().compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
         guard let sec = chain.isEmpty ? sec_identity_create(identity) : sec_identity_create_with_certificates(identity, chain as CFArray) else {
             throw OfflineError("Zertifikat konnte nicht geladen werden.")
         }
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_local_identity(tls.securityProtocolOptions, sec)
-        // Loopback only (127.0.0.1): other devices on the Wi-Fi cannot reach it; *.backloop.dev resolves to 127.0.0.1, so the TLS host still works.
+        // Loopback only (127.0.0.1): other devices on the Wi-Fi cannot reach it; the kit host resolves to 127.0.0.1, so the TLS host still works.
         let params = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
         params.requiredInterfaceType = .loopback
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -263,7 +256,7 @@ final class LocalInstaller {
     func stop() {
         listener?.cancel()
         listener = nil
-        for c in [kSecClassCertificate, kSecClassKey] { SecItemDelete([kSecClass: c, kSecAttrLabel: Self.label] as CFDictionary) }
+        OfflineTLS.clean()
         let b = background
         background = .invalid
         if b != .invalid { DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(b) } }
@@ -305,22 +298,28 @@ final class LocalInstaller {
         c.send(content: body, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in c.cancel(); then() })
     }
 
-    // PEM helpers: every block of one type as DER
-    private static func der(_ pem: String, _ type: String) -> [Data] {
+}
+
+// MARK: TLS material of the local install server (PEM parsing, expiry, identity)
+
+enum OfflineTLS {
+    /// Every PEM block of one type as DER.
+    static func blocks(_ pem: String, _ type: String) -> [Data] {
         var out = [Data](), cur: String?
         for line in pem.split(whereSeparator: \.isNewline) {
-            if line.hasPrefix("-----BEGIN \(type)") { cur = "" }
-            else if line.hasPrefix("-----END \(type)") { if let c = cur, let d = Data(base64Encoded: c) { out.append(d) }; cur = nil }
+            if line.hasPrefix("-----BEGIN \(type)-----") { cur = "" }
+            else if line.hasPrefix("-----END \(type)-----") { if let c = cur, let d = Data(base64Encoded: c) { out.append(d) }; cur = nil }
             else if cur != nil { cur! += line.trimmingCharacters(in: .whitespaces) }
         }
         return out
     }
 
-    /// RSA key inside a PKCS#8 wrapper: SEQUENCE { INTEGER, SEQUENCE { algorithm }, OCTET STRING { PKCS#1 } }
-    private static func pkcs1(_ d: Data) -> Data? {
-        let b = [UInt8](d)
+    /// Minimal DER walker.
+    private struct DER {
+        let b: [UInt8]
         var i = 0
-        func length() -> Int? {
+        init(_ d: Data) { b = [UInt8](d) }
+        mutating func length() -> Int? {
             guard i < b.count else { return nil }
             var l = Int(b[i]); i += 1
             if l & 0x80 != 0 {
@@ -331,34 +330,74 @@ final class LocalInstaller {
             }
             return l
         }
-        func enter(_ tag: UInt8) -> Int? {
+        /// Steps into an element with this tag and returns its length.
+        mutating func enter(_ tag: UInt8) -> Int? {
             guard i < b.count, b[i] == tag else { return nil }
             i += 1
             return length()
         }
-        guard enter(0x30) != nil, let v = enter(0x02) else { return nil }
-        i += v
-        guard let alg = enter(0x30) else { return nil }
-        i += alg
-        guard let n = enter(0x04), i + n <= b.count else { return nil }
-        return Data(b[i..<i + n])
+        /// Skips a whole element with this tag.
+        mutating func skip(_ tag: UInt8) -> Bool {
+            guard let n = enter(tag), i + n <= b.count else { return false }
+            i += n
+            return true
+        }
+        mutating func content(_ tag: UInt8) -> Data? {
+            guard let n = enter(tag), i + n <= b.count else { return nil }
+            defer { i += n }
+            return Data(b[i..<i + n])
+        }
     }
 
-    /// Certificate and key go into the app's own keychain just long enough to get a SecIdentity (removed in stop()).
-    private static func identity(cert: Data, key: Data) throws -> SecIdentity {
-        for c in [kSecClassCertificate, kSecClassKey] { SecItemDelete([kSecClass: c, kSecAttrLabel: label] as CFDictionary) }
-        var err: Unmanaged<CFError>?
-        guard let c = SecCertificateCreateWithData(nil, cert as CFData),
-              let k = SecKeyCreateWithData(key as CFData, [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeyClass: kSecAttrKeyClassPrivate] as CFDictionary, &err) else {
-            throw OfflineError("Zertifikat von backloop.dev nicht lesbar.")
+    /// notAfter of a certificate: Certificate { TBS { [0] version, serial, sigAlg, issuer, Validity { notBefore, notAfter } } }
+    static func notAfter(_ cert: Data) -> Date? {
+        var d = DER(cert)
+        guard d.enter(0x30) != nil, d.enter(0x30) != nil else { return nil }
+        if d.i < d.b.count, d.b[d.i] == 0xA0 { guard d.skip(0xA0) else { return nil } }
+        guard d.skip(0x02), d.skip(0x30), d.skip(0x30), d.enter(0x30) != nil, d.skip(0x17) || d.skip(0x18) else { return nil }
+        // the skip above consumed notBefore (UTCTime or GeneralizedTime); now read notAfter
+        let tag = d.i < d.b.count ? d.b[d.i] : 0
+        guard tag == 0x17 || tag == 0x18, let s = d.content(tag).flatMap({ String(data: $0, encoding: .ascii) }) else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = tag == 0x17 ? "yyMMddHHmmss'Z'" : "yyyyMMddHHmmss'Z'"
+        return f.date(from: s)
+    }
+
+    /// Private key from PEM: "EC PRIVATE KEY" (SEC1) or "PRIVATE KEY" (PKCS#8, EC or RSA) or "RSA PRIVATE KEY" (PKCS#1).
+    static func secKey(_ pem: String) -> SecKey? {
+        func make(_ d: Data, _ type: CFString) -> SecKey? {
+            SecKeyCreateWithData(d as CFData, [kSecAttrKeyType: type, kSecAttrKeyClass: kSecAttrKeyClassPrivate] as CFDictionary, nil)
         }
+        if let rsa = blocks(pem, "RSA PRIVATE KEY").first { return make(rsa, kSecAttrKeyTypeRSA) }
+        // CryptoKit reads SEC1 and PKCS#8 EC keys; x963 (04 || X || Y || K) is what SecKey wants
+        if let k = try? P256.Signing.PrivateKey(pemRepresentation: pem) { return make(k.x963Representation, kSecAttrKeyTypeECSECPrimeRandom) }
+        if let k = try? P384.Signing.PrivateKey(pemRepresentation: pem) { return make(k.x963Representation, kSecAttrKeyTypeECSECPrimeRandom) }
+        // PKCS#8 RSA: SEQUENCE { INTEGER, SEQUENCE { algorithm }, OCTET STRING { PKCS#1 } }
+        guard let p8 = blocks(pem, "PRIVATE KEY").first else { return nil }
+        var d = DER(p8)
+        guard d.enter(0x30) != nil, d.skip(0x02), d.skip(0x30), let inner = d.content(0x04) else { return nil }
+        return make(inner, kSecAttrKeyTypeRSA)
+    }
+
+    static let label = "signieren-local-tls"
+
+    /// Certificate and key go into the app's own keychain just long enough to get a SecIdentity (removed by `clean()`).
+    static func identity(cert: Data, key: SecKey) throws -> SecIdentity {
+        clean()
+        guard let c = SecCertificateCreateWithData(nil, cert as CFData) else { throw OfflineError("Zertifikat nicht lesbar.") }
         let ok = SecItemAdd([kSecClass: kSecClassCertificate, kSecValueRef: c, kSecAttrLabel: label] as CFDictionary, nil) == errSecSuccess
-            && SecItemAdd([kSecClass: kSecClassKey, kSecValueRef: k, kSecAttrLabel: label, kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly] as CFDictionary, nil) == errSecSuccess
+            && SecItemAdd([kSecClass: kSecClassKey, kSecValueRef: key, kSecAttrLabel: label, kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly] as CFDictionary, nil) == errSecSuccess
         var out: CFTypeRef?
         guard ok, SecItemCopyMatching([kSecClass: kSecClassIdentity, kSecAttrLabel: label, kSecReturnRef: true] as CFDictionary, &out) == errSecSuccess, let id = out else {
             throw OfflineError("Zertifikat konnte nicht geladen werden.")
         }
         return id as! SecIdentity
+    }
+
+    static func clean() {
+        for c in [kSecClassCertificate, kSecClassKey] { SecItemDelete([kSecClass: c, kSecAttrLabel: label] as CFDictionary) }
     }
 }
 
@@ -423,9 +462,13 @@ struct OfflineSheet: View {
             do {
                 let r = try await OfflineSigner.sign(ipa: file, name: name, ppq: ppq, tweaks: Array(chosen)) { s in Task { @MainActor in status = s } }
                 result = r
-                status = "Installation wird gestartet …"
-                try await LocalInstaller.shared.install(r)
-                status = "Installation gestartet – bestätige sie auf dem Home-Bildschirm."
+                if OfflineKit.tlsValid {
+                    status = "Installation wird gestartet …"
+                    try await LocalInstaller.shared.install(r)
+                    status = "Installation gestartet – bestätige sie auf dem Home-Bildschirm."
+                } else {
+                    status = "Offline-Installieren noch nicht eingerichtet – IPA unten teilen."
+                }
             } catch {
                 self.error = error.localizedDescription
                 status = ""
@@ -438,16 +481,19 @@ struct OfflineSheet: View {
 struct OfflineSection: View {
     @ObservedObject var model: Model
     @State private var expires = OfflineKit.expires
+    @State private var tlsEnd = OfflineKit.tlsValid ? OfflineKit.tlsExpiry : nil
     @State private var show = false
     @State private var busy = false
 
     var body: some View {
         Section {
             if let e = expires { Text("Eingerichtet, Profil gilt bis \(e)").foregroundStyle(.green) }
+            if let t = tlsEnd { Text("Installieren offline bis \(t.formatted(date: .numeric, time: .omitted))").foregroundStyle(.green) }
+            else if expires != nil { Text("Offline-Installieren noch nicht eingerichtet").foregroundStyle(.orange) }
             Button(busy ? "…" : "Einrichten / Aktualisieren") {
                 busy = true
                 Task {
-                    do { try await OfflineKit.fetch(); expires = OfflineKit.expires; model.msg = "Offline-Signieren eingerichtet" }
+                    do { try await OfflineKit.fetch(); expires = OfflineKit.expires; tlsEnd = OfflineKit.tlsValid ? OfflineKit.tlsExpiry : nil; model.msg = "Offline-Signieren eingerichtet" }
                     catch { model.msg = (error as? OfflineError)?.errorDescription ?? "Server nicht erreichbar. Ist Tailscale an?" }
                     busy = false
                 }
@@ -462,7 +508,7 @@ struct OfflineSection: View {
             }.disabled(busy)
             Button("Offline signieren") { show = true }
             if expires != nil {
-                Button("Entfernen", role: .destructive) { OfflineKit.remove(); expires = nil }
+                Button("Entfernen", role: .destructive) { OfflineKit.remove(); expires = nil; tlsEnd = nil }
             }
         } header: { Text("Offline signieren") } footer: {
             Text("Signiert eine IPA direkt auf dem iPhone, wenn der Server nicht erreichbar ist. Schlüssel und Profil liegen nur im Schlüsselbund dieses Geräts.")
