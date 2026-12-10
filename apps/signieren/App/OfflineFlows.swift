@@ -66,33 +66,35 @@ extension Server {
 }
 
 enum Net {
+    /// Small https download (source JSON): streamed to a temp file with the same cap as IPAs, so nothing huge is read into memory.
     static func get(_ s: String, max: Int = 20 << 20) async throws -> Data {
         guard let u = URL(string: s), u.scheme == "https" else { throw OfflineError("Nur https-Adressen erlaubt.") }
-        var r = URLRequest(url: u, timeoutInterval: 20)
-        r.setValue("Signieren", forHTTPHeaderField: "User-Agent")
-        let (d, resp) = try await URLSession.shared.data(for: r)
-        guard let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code), d.count <= max else { throw OfflineError("Quelle nicht erreichbar.") }
-        return d
+        let f = try await Downloader.download(u, max: Int64(max), zip: false, timeout: 20) { _ in }
+        defer { try? FileManager.default.removeItem(at: f) }
+        return try Data(contentsOf: f)
     }
 }
 
 /// IPA download with progress, a size cap and https-only redirects.
 final class Downloader: NSObject, URLSessionDownloadDelegate {
     static let cap: Int64 = 4 << 30
+    private let max: Int64
+    private let zip: Bool
     private var cont: CheckedContinuation<URL, Error>?
     private var session: URLSession?
     private var tooBig = false
     private let progress: (Double) -> Void
 
-    private init(_ progress: @escaping (Double) -> Void) { self.progress = progress; super.init() }
+    private init(_ max: Int64, _ zip: Bool, _ progress: @escaping (Double) -> Void) { self.max = max; self.zip = zip; self.progress = progress; super.init() }
 
-    static func download(_ url: URL, progress: @escaping (Double) -> Void) async throws -> URL {
+    /// Streams to a file in the temp dir. Rejects early when Content-Length exceeds `max` and aborts as soon as the running count does.
+    static func download(_ url: URL, max: Int64 = cap, zip: Bool = true, timeout: TimeInterval = 60, progress: @escaping (Double) -> Void) async throws -> URL {
         guard url.scheme == "https" else { throw OfflineError("Nur https-Adressen erlaubt.") }
-        let d = Downloader(progress)
+        let d = Downloader(max, zip, progress)
         return try await withCheckedThrowingContinuation { c in
             d.cont = c
             d.session = URLSession(configuration: .default, delegate: d, delegateQueue: nil)
-            d.session?.downloadTask(with: URLRequest(url: url, timeoutInterval: 60)).resume()
+            d.session?.downloadTask(with: URLRequest(url: url, timeoutInterval: timeout)).resume()
         }
     }
 
@@ -104,18 +106,19 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_ s: URLSession, downloadTask t: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten w: Int64, totalBytesExpectedToWrite e: Int64) {
-        if w > Self.cap || e > Self.cap { tooBig = true; t.cancel(); return }
+        if w > max || e > max { tooBig = true; t.cancel(); return }
         if e > 0 { progress(Double(w) / Double(e)) }
     }
 
     func urlSession(_ s: URLSession, downloadTask t: URLSessionDownloadTask, didFinishDownloadingTo loc: URL) {
         if let r = t.response as? HTTPURLResponse, !(200..<300).contains(r.statusCode) { return finish(.failure(OfflineError("Download fehlgeschlagen (\(r.statusCode)).")))}
-        let dst = FileManager.default.temporaryDirectory.appendingPathComponent("dl-" + UUID().uuidString + ".ipa")
+        let dst = FileManager.default.temporaryDirectory.appendingPathComponent("dl-" + UUID().uuidString + (zip ? ".ipa" : ".tmp"))
         do {
             try FileManager.default.moveItem(at: loc, to: dst)
             let h = try FileHandle(forReadingFrom: dst)
             defer { try? h.close() }
-            guard try h.read(upToCount: 4) == Data([0x50, 0x4b, 0x03, 0x04]) else {
+            let head = try h.read(upToCount: 4)
+            guard !zip || head == Data([0x50, 0x4b, 0x03, 0x04]) else {
                 try? FileManager.default.removeItem(at: dst)
                 return finish(.failure(OfflineError("Keine IPA unter dieser Adresse.")))
             }
@@ -314,7 +317,8 @@ enum Offline {
             let found = try await OfflineSources.find(src, lib)
             let file = try await fetchIPA(m, found.url)
             defer { try? FileManager.default.removeItem(at: file) }
-            var plan = OfflinePlan(bundle: e.target_bundle, opts: e.opts ?? OfflineOpts())
+            try OfflineSigner.checkReserved(e.target_bundle, allowBoost: true)
+            var plan = OfflinePlan(bundle: e.target_bundle, expectedOrig: src.url == OfflineSources.gh ? nil : src.bundle, opts: e.opts ?? OfflineOpts())
             plan.dylibs = (e.dylibs ?? [:]).compactMap { k, v in Data(base64Encoded: v).map { (k, $0) } }
             plan.icon = e.icon.flatMap { Data(base64Encoded: $0) }
             let r = try await OfflineSigner.sign(ipa: file, plan: plan, status: status(m))
@@ -334,6 +338,7 @@ enum Offline {
             let file = try await fetchIPA(m, url)
             defer { try? FileManager.default.removeItem(at: file) }
             var plan = OfflinePlan(ppq: ppq)
+            plan.expectedOrig = app.bundle.hasPrefix("gh:") ? nil : app.bundle
             plan.dylibs = defaultTweaks(lib)
             let r = try await OfflineSigner.sign(ipa: file, plan: plan, status: status(m))
             Pending.add(PendingApp(source: source, bundle: app.bundle, title: app.name, ppq: ppq))

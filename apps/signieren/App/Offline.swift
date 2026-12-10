@@ -130,6 +130,7 @@ struct OfflineOpts: Codable {
 
 struct OfflinePlan {
     var bundle: String?  // nil: a new app, the ID is derived from the original one
+    var expectedOrig: String?  // the bundle the source declared; the IPA must carry the same one
     var ppq: String?  // suffix for a derived ID
     var opts = OfflineOpts()
     var dylibs: [(name: String, data: Data)] = []
@@ -143,7 +144,19 @@ enum OfflineSigner {
     static func newBundleID(_ orig: String, ppq: String?) throws -> String {
         guard !orig.lowercased().hasPrefix("com.atakan.") else { throw OfflineError("Bundle-ID der App beginnt mit com.atakan. – abgelehnt.") }
         let base = "com.atakan." + orig.replacingOccurrences(of: "[^A-Za-z0-9.-]", with: "-", options: .regularExpression)
+        try checkReserved(base)
         return ppq.map { base + "." + $0 } ?? base
+    }
+
+    /// Same as lib.add_ipa: never the Signieren app itself (its Keychain holds the signing key) or a boost slot.
+    static func checkReserved(_ bundle: String, allowBoost: Bool = false) throws {
+        let low = bundle.lowercased()
+        if low.hasPrefix("com.atakan.signieren") || (!allowBoost && low.hasPrefix("com.atakan.boost")) { throw OfflineError("Bundle-ID ist reserviert – abgelehnt.") }
+    }
+
+    /// Bundle ID a new app from a source would get (for display).
+    static func preview(_ orig: String, ppq: Bool) -> String {
+        "com.atakan." + orig.replacingOccurrences(of: "[^A-Za-z0-9.-]", with: "-", options: .regularExpression) + (ppq ? ".xxxxxx" : "")
     }
 
     static func randomPPQ() -> String { String((0..<6).map { _ in "abcdefghijkmnpqrstuvwxyz23456789".randomElement()! }) }
@@ -212,6 +225,13 @@ enum OfflineSigner {
         let x = work.appendingPathComponent("x")
         try Zip.unzipFile(zip, destination: x, overwrite: true, password: nil)
         try? fm.removeItem(at: zip)
+        // nothing may be a symlink or sit outside the work dir
+        let root = x.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        for case let u as URL in fm.enumerator(at: x, includingPropertiesForKeys: [.isSymbolicLinkKey])! {
+            if (try? u.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true || !(u.standardizedFileURL.resolvingSymlinksInPath().path + "/").hasPrefix(root) {
+                throw OfflineError("Die IPA enthält Verknüpfungen oder unzulässige Pfade – abgelehnt.")
+            }
+        }
         let payload = x.appendingPathComponent("Payload")
         guard let appName = try fm.contentsOfDirectory(atPath: payload.path).first(where: { $0.hasSuffix(".app") }) else {
             throw OfflineError("Keine App in der IPA gefunden.")
@@ -224,7 +244,9 @@ enum OfflineSigner {
         }
         let title = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? appName
         let version = (info["CFBundleShortVersionString"] as? String) ?? "1"
+        if let ex = plan.expectedOrig, ex != orig { throw OfflineError("Die IPA passt nicht zur Quelle (andere Bundle-ID) – abgelehnt.") }
         let bundle = try plan.bundle ?? newBundleID(orig, ppq: plan.ppq)
+        try checkReserved(bundle, allowBoost: plan.bundle != nil)  // library re-signs may use a boost slot, never the Signieren ID
         let name = (o.name ?? "").trimmingCharacters(in: .whitespaces)
 
         status("Optionen anwenden …")
@@ -332,7 +354,7 @@ enum ZipGuard {
             guard i + 46 + nameLen <= cd.count else { throw bad }
             total += u32(cd, i + 24)
             let name = String(decoding: cd[(i + 46)..<(i + 46 + nameLen)], as: UTF8.self)
-            let unix = (cd[i + 5] == 3) ? (u32(cd, i + 38) >> 16) & 0xF000 : 0
+            let unix = (u32(cd, i + 38) >> 16) & 0xF000  // S_IFLNK check on the external attributes, whatever the host byte says
             if name.hasPrefix("/") || name.contains("\\") || name.split(separator: "/").contains("..") || unix == 0xA000 || total > maxUnpacked {
                 throw OfflineError("Die IPA enthält unzulässige Pfade oder ist zu groß – abgelehnt.")
             }
