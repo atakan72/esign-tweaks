@@ -34,6 +34,7 @@ struct AppItem: Decodable, Identifiable {
     var ppq: String?
     var device_bundle: String?
     var `for`: [String]?
+    var local: Bool?  // signed on the phone, not on the server yet
 }
 
 struct Job: Decodable, Identifiable {
@@ -138,6 +139,7 @@ final class Model: ObservableObject {
     @Published var notice: String?
     @Published var msg: String?  // errors from the server, shown as an alert
     @Published var pick: PickRequest?  // library app without a source: the user picks its IPA
+    @Published var locals = Local.load()  // apps signed on the phone, shown until the server has them
     @Published var shared: SharedIPA?  // offline-signed IPA that could not be installed directly
 
     func installAll() async {
@@ -245,10 +247,13 @@ struct AppsTab: View {
     @State private var query = ""
     @State private var renaming: AppItem?
     @State private var newName = ""
+    @State private var showJobs = false
 
     private var apps: [AppItem] {
         let q = query.trimmingCharacters(in: .whitespaces)
-        let a = (m.state?.apps ?? []).filter { q.isEmpty || $0.title.localizedCaseInsensitiveContains(q) }
+        let server = m.state?.apps ?? []
+        let have = Set(server.map { $0.device_bundle ?? $0.bundle ?? "" })  // merged by device bundle: nothing twice
+        let a = (server + m.locals.filter { !have.contains($0.bundle) }.compactMap(\.item)).filter { q.isEmpty || $0.title.localizedCaseInsensitiveContains(q) }
         switch sort {
         case "az": return a.sorted { $0.title.localizedCompare($1.title) == .orderedAscending }
         case "upd": return a.sorted { ($0.u ?? $0.t ?? 0) > ($1.u ?? $1.t ?? 0) }
@@ -270,11 +275,10 @@ struct AppsTab: View {
                 if let d = m.state?.status.days, d <= 30 {
                     Label("Profil läuft in \(d) Tagen ab (\(m.state?.status.expires ?? "")).", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
-                JobRows(jobs: m.jobs)
                 Section {
                     Picker("Sortierung", selection: $sort) { Text("Neueste").tag("new"); Text("Aktualisiert").tag("upd"); Text("A–Z").tag("az") }.pickerStyle(.segmented)
                     ForEach(apps) { a in
-                        NavigationLink(value: a.id) { row(a) }
+                        Group { if a.local == true { row(a) } else { NavigationLink(value: a.id) { row(a) } } }
                             .swipeActions { if a.resignable == true { Button("Umbenennen") { startRename(a) }.tint(.orange) } }
                             .contextMenu { if a.resignable == true { Button("Umbenennen", systemImage: "pencil") { startRename(a) } } }
                     }
@@ -294,6 +298,11 @@ struct AppsTab: View {
             .confirmationDialog("Alle Apps neu signieren?", isPresented: $confirmResign, titleVisibility: .visible) {
                 Button("Neu signieren") { Task { await m.run("/api/resign-all") } }
             }
+            .sheet(isPresented: $showJobs) {
+                NavigationStack {
+                    HistoryView(running: m.jobs).toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Fertig") { showJobs = false } } }
+                }
+            }
             .alert("Umbenennen", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("Name", text: $newName)
                 Button("Speichern") { if let a = renaming { Task { await m.rename(a, newName) } } }
@@ -301,6 +310,10 @@ struct AppsTab: View {
             } message: { Text("Name auf dem Home-Bildschirm") }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { showJobs = true } label: {
+                        if m.jobs.isEmpty { Image(systemName: "list.bullet.rectangle") }
+                        else { HStack(spacing: 3) { ProgressView().controlSize(.small); Text("\(m.jobs.count)").font(.caption2.bold()) } }
+                    }
                     Button { Task { await m.run("/api/updates") } } label: { Image(systemName: "arrow.triangle.2.circlepath") }
                     Button { confirmResign = true } label: { Image(systemName: "signature") }
                 }
@@ -317,7 +330,10 @@ struct AppsTab: View {
                 Text(String(a.title.prefix(1))).font(.title3.bold()).frame(maxWidth: .infinity, maxHeight: .infinity).background(.gray.opacity(0.3))
             }.frame(width: 44, height: 44).clipShape(.rect(cornerRadius: 10))
             VStack(alignment: .leading) {
-                Text(a.title).font(.headline)
+                HStack(spacing: 6) {
+                    Text(a.title).font(.headline)
+                    if a.local == true { Text("lokal").font(.caption2).padding(.horizontal, 6).padding(.vertical, 1).background(.orange.opacity(0.25), in: .capsule) }
+                }
                 Text(a.update ? "Update \(a.version)" : a.version).font(.caption).foregroundStyle(a.update ? .green : .secondary)
                 Text(a.device_bundle ?? a.bundle ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }

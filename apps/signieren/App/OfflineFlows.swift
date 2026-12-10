@@ -26,7 +26,7 @@ struct OfflineLibrary: Codable {
     var defaults: [String]?
     var ppq_default: Bool?
 
-    private static let dir: URL = {
+    static let dir: URL = {
         var u = URL.applicationSupportDirectory.appendingPathComponent("OfflineLibrary", isDirectory: true)
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
         var v = URLResourceValues(); v.isExcludedFromBackup = true
@@ -369,6 +369,9 @@ enum Offline {
             plan.dylibs = defaultTweaks(lib)
             let r = try await OfflineSigner.sign(ipa: file, plan: plan, status: status(m))
             Pending.add(PendingApp(source: source, bundle: app.bundle, title: app.name, ppq: ppq))
+            Local.add(LocalApp(id: UUID().uuidString, title: app.name, bundle: r.bundle, orig: r.orig, version: r.version, ppq: ppq, source: source,
+                               sourceBundle: app.bundle, icon: app.icon, added: Date().timeIntervalSince1970))
+            m.locals = Local.load()
             return r
         }
     }
@@ -377,11 +380,18 @@ enum Offline {
     static func signNew(_ m: Model, ipa: URL, delete: Bool = false) async {
         guard OfflineKit.expires != nil else { m.msg = notSetUp; return }
         let lib = OfflineLibrary.load() ?? OfflineLibrary(apps: [])
-        await run(m, note: " Die App wird beim nächsten Server-Kontakt nicht übernommen.") {
+        await run(m, note: " Sie steht in der Liste und geht beim nächsten Server-Kontakt an den Server.") {
             defer { if delete { try? FileManager.default.removeItem(at: ipa) } }
-            var plan = OfflinePlan(ppq: lib.ppq_default == true ? OfflineSigner.randomPPQ() : nil)
+            let ppq = lib.ppq_default == true ? OfflineSigner.randomPPQ() : nil
+            var plan = OfflinePlan(ppq: ppq)
             plan.dylibs = defaultTweaks(lib)
-            return try await OfflineSigner.sign(ipa: ipa, plan: plan, status: status(m))
+            let kept = try Local.keep(ipa)  // the original stays for the upload
+            do {
+                let r = try await OfflineSigner.sign(ipa: Local.url(kept), plan: plan, status: status(m))
+                Local.add(LocalApp(id: UUID().uuidString, title: r.name, bundle: r.bundle, orig: r.orig, version: r.version, ppq: ppq, ipa: kept, added: Date().timeIntervalSince1970))
+                m.locals = Local.load()
+                return r
+            } catch { Local.drop(kept); throw error }
         }
     }
 
@@ -408,7 +418,9 @@ enum Offline {
     static func syncPending(_ m: Model) async {
         struct Body: Encodable { var source, bundle, name: String; var ppq: String? }
         let items = Pending.load(), renames = PendingRename.load()
-        guard !items.isEmpty || !renames.isEmpty, !syncing else { return }
+        guard !syncing else { return }
+        await syncLocal(m)
+        guard !items.isEmpty || !renames.isEmpty else { return }
         syncing = true
         defer { syncing = false }
         var any = false
@@ -425,6 +437,64 @@ enum Offline {
             any = true
         }
         if any { await m.load() }
+    }
+
+    /// Apps list row of a local app: sign again (sources: newest version from the source, uploads: the kept original) and install.
+    static func installLocal(_ a: AppItem, _ m: Model) async {
+        guard OfflineKit.expires != nil else { m.msg = notSetUp; return }
+        guard let l = Local.load().first(where: { "local:" + $0.id == a.id }) else { return }
+        let lib = OfflineLibrary.load() ?? OfflineLibrary(apps: [])
+        await run(m) {
+            var plan = OfflinePlan(expectedOrig: l.orig, ppq: l.ppq)
+            plan.opts.name = l.name
+            plan.dylibs = defaultTweaks(lib)
+            if let s = l.source, let sb = l.sourceBundle {
+                let found = try await OfflineSources.find(.init(url: s, bundle: sb, version: nil), lib)
+                let file = try await fetchIPA(m, found.url)
+                defer { try? FileManager.default.removeItem(at: file) }
+                plan.expectedOrig = s == OfflineSources.gh ? nil : sb
+                let r = try await OfflineSigner.sign(ipa: file, plan: plan, status: status(m))
+                var all = Local.load()
+                if let i = all.firstIndex(where: { $0.id == l.id }) { all[i].version = r.version; Local.save(all); m.locals = all }
+                return r
+            }
+            guard let f = l.ipa else { throw OfflineError("Das Original dieser App fehlt.") }
+            return try await OfflineSigner.sign(ipa: Local.url(f), plan: plan, status: status(m))
+        }
+    }
+
+    static func renameLocal(_ a: AppItem, _ name: String, _ m: Model) {
+        var all = Local.load()
+        guard let i = all.firstIndex(where: { "local:" + $0.id == a.id }) else { return }
+        all[i].name = name
+        Local.save(all)
+        m.locals = all
+    }
+
+    /// Server reachable: local apps the server has by now (same device bundle) are dropped with their kept original; uploads whose original is still
+    /// local go to the server (PUT /upload?ppq=…, the server derives the same device bundle from original ID + ppq).
+    static func syncLocal(_ m: Model) async {
+        guard !m.offline, let server = m.state?.apps else { return }
+        for l in Local.load() {
+            let have = { (a: AppItem) in (a.device_bundle ?? a.bundle ?? "") == l.bundle }
+            if let hit = server.first(where: have) ?? (l.uploaded == true ? server.first { $0.orig == l.orig } : nil) {
+                if let n = l.name, n != hit.title { _ = try? await Server.postJSON("/api/apps/\(hit.id)/options", OptionsBody(from: hit, name: n)) }
+                Local.remove(l)
+                continue
+            }
+            guard l.uploaded != true, let f = l.ipa, let base = Server.base, var c = URLComponents(url: base.appendingPathComponent("upload"), resolvingAgainstBaseURL: false) else { continue }
+            if let p = l.ppq { c.queryItems = [URLQueryItem(name: "ppq", value: p)] }
+            guard let u = c.url else { continue }
+            var r = URLRequest(url: u)
+            r.httpMethod = "PUT"
+            r.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            let cfg = URLSessionConfiguration.default
+            cfg.timeoutIntervalForRequest = 900
+            guard let (_, resp) = try? await URLSession(configuration: cfg).upload(for: r, fromFile: Local.url(f)), let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code) else { continue }
+            var all = Local.load()
+            if let i = all.firstIndex(where: { $0.id == l.id }) { all[i].uploaded = true; Local.save(all) }
+        }
+        m.locals = Local.load()
     }
 
     /// Background check while offline: newer source versions than the library knows -> "Update für X".
@@ -452,6 +522,7 @@ enum Offline {
 extension Model {
     /// Library app "Installieren"/"Aktualisieren": the server's link when it answers, else signed on the device.
     func install(_ a: AppItem) async {
+        if a.local == true { await Offline.installLocal(a, self); return }
         guard await Server.reachable() else { await Offline.installLibrary(a.id, self); return }
         if let u = URL(string: a.install) { await UIApplication.shared.open(u) }
         if a.update { _ = try? await Server.post("/api/apps/\(a.id)/seen"); await load() }
@@ -465,6 +536,7 @@ extension Model {
     /// Name on the home screen: the options call with the app's other options unchanged, or remembered while offline.
     func rename(_ a: AppItem, _ name: String) async {
         let n = String(name.trimmingCharacters(in: .whitespaces).prefix(60))
+        if a.local == true { Offline.renameLocal(a, n, self); return }
         if await Server.reachable() { await perform("/api/apps/\(a.id)/options", OptionsBody(from: a, name: n)) }
         else { Offline.rename(a, n, self) }
     }

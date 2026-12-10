@@ -55,11 +55,18 @@ struct HistoryView: View {
         var id: String { "\(t)\(title)" }
     }
     struct Page: Decodable { var items: [Item] }
+    var running: [Job]  // jobs that are running now (Apps tab sheet)
+    init(running: [Job] = []) { self.running = running }
     @State private var items: [Item] = []
     @State private var failed = false
 
     var body: some View {
         List {
+            if !running.isEmpty {
+                Section("Läuft") {
+                    ForEach(running) { j in Label("\(j.title): \(j.progress ?? j.state)", systemImage: "arrow.triangle.2.circlepath") }
+                }
+            }
             if failed { Text("Server nicht erreichbar.").foregroundStyle(.red) }
             ForEach(items) { i in
                 let bad = i.state == "fehler"
