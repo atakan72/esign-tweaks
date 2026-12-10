@@ -404,7 +404,7 @@ final class LocalInstaller {
 
     /// In-memory trace (no persistence): the last entries go into the error text when the self-test fails.
     private func log(_ s: String) { lock.lock(); events.append(s); lock.unlock() }
-    private func trail() -> String { lock.lock(); defer { lock.unlock() }; return "Server: " + events.suffix(8).joined(" | ") }
+    private func trail() -> String { lock.lock(); defer { lock.unlock() }; return "Server: " + events.suffix(8).joined(separator: " | ") }
     private let queue = DispatchQueue(label: "local-installer")
 
     /// Serves the IPA on 127.0.0.1 and opens the itms-services link. Throws a German message when that is not possible.

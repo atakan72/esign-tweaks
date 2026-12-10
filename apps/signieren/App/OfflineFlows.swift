@@ -269,8 +269,8 @@ enum Offline {
     private static func status(_ m: Model) -> (String) -> Void { { s in Task { @MainActor in m.uploadText = s } } }
 
     private static func say(_ m: Model, _ text: String) {
-        m.uploadText = text
-        Task { try? await Task.sleep(for: .seconds(10)); if m.uploadText == text { m.uploadText = nil } }
+        m.uploadText = nil
+        m.msg = text  // results of user actions are an alert, never a notification
     }
 
     private static func fetchIPA(_ m: Model, _ url: URL) async throws -> URL {
@@ -429,6 +429,7 @@ enum Offline {
     /// Background check while offline: newer source versions than the library knows -> "Update für X".
     static func notifyUpdates() async {
         guard OfflineKit.expires != nil, let lib = OfflineLibrary.load() else { return }
+        guard await MainActor.run(body: { UIApplication.shared.applicationState != .active }) else { return }  // in the app: no notification
         let browse = await OfflineSources.browse(lib)
         var seen = UserDefaults.standard.stringArray(forKey: "offlineNotified") ?? []
         for e in lib.apps {
