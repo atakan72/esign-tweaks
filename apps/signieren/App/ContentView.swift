@@ -226,14 +226,19 @@ struct ContentView: View {
     }
 }
 
-struct JobRows: View {
-    let jobs: [Job]
+/// Toolbar symbol of the Apps, Quellen and Hochladen tabs: spinner and count while jobs run, tap = running jobs and Verlauf.
+struct JobsButton: View {
+    @ObservedObject var m: Model
+    @State private var show = false
+
     var body: some View {
-        if !jobs.isEmpty {
-            Section("Aufträge") {
-                ForEach(jobs) { j in
-                    Label("\(j.title): \(j.progress ?? j.state)", systemImage: j.state == "läuft" ? "arrow.triangle.2.circlepath" : "checkmark.circle")
-                }
+        Button { show = true } label: {
+            if m.jobs.isEmpty { Image(systemName: "list.bullet.rectangle") }
+            else { HStack(spacing: 3) { ProgressView().controlSize(.small); Text("\(m.jobs.count)").font(.caption2.bold()) } }
+        }
+        .sheet(isPresented: $show) {
+            NavigationStack {
+                HistoryView(running: m.jobs).toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Fertig") { show = false } } }
             }
         }
     }
@@ -247,7 +252,6 @@ struct AppsTab: View {
     @State private var query = ""
     @State private var renaming: AppItem?
     @State private var newName = ""
-    @State private var showJobs = false
 
     private var apps: [AppItem] {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -298,11 +302,6 @@ struct AppsTab: View {
             .confirmationDialog("Alle Apps neu signieren?", isPresented: $confirmResign, titleVisibility: .visible) {
                 Button("Neu signieren") { Task { await m.run("/api/resign-all") } }
             }
-            .sheet(isPresented: $showJobs) {
-                NavigationStack {
-                    HistoryView(running: m.jobs).toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Fertig") { showJobs = false } } }
-                }
-            }
             .alert("Umbenennen", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("Name", text: $newName)
                 Button("Speichern") { if let a = renaming { Task { await m.rename(a, newName) } } }
@@ -310,10 +309,7 @@ struct AppsTab: View {
             } message: { Text("Name auf dem Home-Bildschirm") }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { showJobs = true } label: {
-                        if m.jobs.isEmpty { Image(systemName: "list.bullet.rectangle") }
-                        else { HStack(spacing: 3) { ProgressView().controlSize(.small); Text("\(m.jobs.count)").font(.caption2.bold()) } }
-                    }
+                    JobsButton(m: m)
                     Button { Task { await m.run("/api/updates") } } label: { Image(systemName: "arrow.triangle.2.circlepath") }
                     Button { confirmResign = true } label: { Image(systemName: "signature") }
                 }

@@ -64,7 +64,6 @@ struct SourcesView: View {
                         if let p = model.progress, p < 1 { ProgressView(value: p) } else if model.progress != nil { ProgressView() }
                     }
                 }
-                JobRows(jobs: model.jobs)
                 Section {
                     Picker("Quelle", selection: $chip) {
                         Text("Alle").tag("")
@@ -117,6 +116,7 @@ struct SourcesView: View {
                 }
             }
             .navigationTitle("Quellen")
+            .toolbar { JobsButton(m: model) }
             .searchable(text: $query, prompt: "Apps suchen")
             .onChange(of: query) { limit = 40 }
             .onChange(of: chip) { limit = 40 }
@@ -181,7 +181,6 @@ struct UploadView: View {
                         if let p = model.progress, p < 1 { ProgressView(value: p) } else if model.progress != nil { ProgressView() }
                     }
                 }
-                JobRows(jobs: model.jobs)
                 Section {
                     Button("IPA auswählen", systemImage: "square.and.arrow.up") { pick = true }
                 } footer: { Text("Wird signiert und landet in „Apps“.") }
@@ -202,6 +201,7 @@ struct UploadView: View {
                 } header: { Text("Aus Quellcode bauen") } footer: { Text("GitHub baut die App (10–40 Min.), danach landet sie in „Apps“. Klappt bei normalen Xcode-Projekten.") }
             }
             .navigationTitle("Hochladen")
+            .toolbar { JobsButton(m: model) }
             .fileImporter(isPresented: $pick, allowedContentTypes: [.data]) { r in
                 if case .success(let u) = r { Task { await model.upload(u) } }
             }
