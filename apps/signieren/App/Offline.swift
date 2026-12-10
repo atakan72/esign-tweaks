@@ -543,21 +543,50 @@ final class LocalInstaller {
                     "metadata": ["bundle-identifier": r.bundle, "bundle-version": r.version, "kind": "software", "title": r.name],
                 ]
                 let plist = (try? PropertyListSerialization.data(fromPropertyList: ["items": [item]], format: .xml, options: 0)) ?? Data()
-                self?.log("Manifest gesendet")
-                Self.reply(c, 200, "text/xml", plist)
+                self?.reply(c, 200, "text/xml", plist)
             case "/\(token)/app.ipa":
-                self?.log("IPA gesendet")
-                Self.reply(c, 200, "application/octet-stream", (try? Data(contentsOf: r.ipa, options: .mappedIfSafe)) ?? Data()) { self?.stop() }  // one-time
+                self?.sendFile(c, r.ipa) { self?.stop() }  // one-time
             default:
-                Self.reply(c, 404, "text/plain", Data())
+                self?.reply(c, 404, "text/plain", Data())
             }
         }
     }
 
-    private static func reply(_ c: NWConnection, _ code: Int, _ type: String, _ body: Data, then: @escaping () -> Void = {}) {
-        let head = "HTTP/1.1 \(code) OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-        c.send(content: Data(head.utf8), contentContext: .defaultStream, isComplete: false, completion: .contentProcessed { _ in })
-        c.send(content: body, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in c.cancel(); then() })
+    private func head(_ code: Int, _ type: String, _ length: Int) -> Data {
+        let reason = code == 200 ? "OK" : "Not Found"
+        return Data("HTTP/1.1 \(code) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(length)\r\nConnection: close\r\n\r\n".utf8)
+    }
+
+    /// Closes after a grace period so the peer can read everything; never an immediate cancel.
+    private func finish(_ c: NWConnection, then: @escaping () -> Void = {}) {
+        queue.asyncAfter(deadline: .now() + 2) { c.cancel(); then() }
+    }
+
+    /// Header and body as ONE send.
+    private func reply(_ c: NWConnection, _ code: Int, _ type: String, _ body: Data) {
+        c.send(content: head(code, type, body.count) + body, contentContext: .defaultMessage, isComplete: true, completion: .contentProcessed { [weak self] err in
+            self?.log(err.map { "Sendefehler: \($0)" } ?? "gesendet \(code) \(body.count) B")
+            self?.finish(c)
+        })
+    }
+
+    /// The IPA from the file in 256 KB chunks, each send waits for the previous one.
+    private func sendFile(_ c: NWConnection, _ url: URL, then: @escaping () -> Void) {
+        guard let h = try? FileHandle(forReadingFrom: url), let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int else {
+            reply(c, 404, "text/plain", Data()); return
+        }
+        var sent = 0
+        func next(_ first: Data) {
+            let chunk = (try? h.read(upToCount: 256 << 10)) ?? Data()
+            let data = first + chunk
+            let last = chunk.isEmpty
+            c.send(content: data.isEmpty ? nil : data, contentContext: .defaultMessage, isComplete: last, completion: .contentProcessed { [weak self] err in
+                sent += chunk.count
+                if let err { self?.log("IPA Sendefehler: \(err)"); try? h.close(); c.cancel(); return }
+                if last { self?.log("IPA gesendet \(sent) B"); try? h.close(); self?.finish(c, then: then) } else { next(Data()) }
+            })
+        }
+        next(head(200, "application/octet-stream", size))
     }
 
 }

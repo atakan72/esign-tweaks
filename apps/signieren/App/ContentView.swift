@@ -272,6 +272,7 @@ struct AppsTab: View {
                 }
                 JobRows(jobs: m.jobs)
                 Section {
+                    Picker("Sortierung", selection: $sort) { Text("Neueste").tag("new"); Text("Aktualisiert").tag("upd"); Text("A–Z").tag("az") }.pickerStyle(.segmented)
                     ForEach(apps) { a in
                         NavigationLink(value: a.id) { row(a) }
                             .swipeActions { if a.resignable == true { Button("Umbenennen") { startRename(a) }.tint(.orange) } }
@@ -299,15 +300,6 @@ struct AppsTab: View {
                 Button("Abbrechen", role: .cancel) {}
             } message: { Text("Name auf dem Home-Bildschirm") }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Menu {
-                        Picker("Sortierung", selection: $sort) {
-                            Text("Neueste").tag("new")
-                            Text("Aktualisiert").tag("upd")
-                            Text("A–Z").tag("az")
-                        }
-                    } label: { Label("Sortieren: \(["new": "Neueste", "upd": "Aktualisiert", "az": "A–Z"][sort] ?? "Neueste")", systemImage: "arrow.up.arrow.down").labelStyle(.titleAndIcon) }
-                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { Task { await m.run("/api/updates") } } label: { Image(systemName: "arrow.triangle.2.circlepath") }
                     Button { confirmResign = true } label: { Image(systemName: "signature") }

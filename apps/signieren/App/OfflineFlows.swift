@@ -162,7 +162,8 @@ enum OfflineSources {
                   let b = a["bundleIdentifier"] as? String, !b.hasPrefix("gh:"), a["beta"] as? Bool != true, b != "com.rileytestut.AltStore", seen.insert(b).inserted else { return nil }
             return SourceApp(name: a["name"] as? String ?? "?", bundle: b, dev: a["developerName"] as? String ?? "", subtitle: a["subtitle"] as? String ?? "",
                              icon: a["iconURL"] as? String ?? "", version: (v["version"] as? String) ?? (a["version"] as? String) ?? "",
-                             size: (v["size"] as? Double) ?? (a["size"] as? Double) ?? 0, url: url)
+                             size: (v["size"] as? Double) ?? (a["size"] as? Double) ?? 0, url: url,
+                             date: (v["date"] as? String) ?? (v["versionDate"] as? String) ?? (a["versionDate"] as? String))
         }
     }
 
@@ -184,7 +185,7 @@ enum OfflineSources {
                   let url = a["browser_download_url"] as? String else { continue }
             let owner = String(repo.split(separator: "/")[0])
             apps.append(SourceApp(name: String(repo.split(separator: "/")[1].split(separator: "_")[0]), bundle: "gh:" + repo, dev: owner, subtitle: "GitHub-Release " + tag,
-                                  icon: "https://github.com/\(owner).png", version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag, size: (a["size"] as? Double) ?? 0, url: url))
+                                  icon: "https://github.com/\(owner).png", version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag, size: (a["size"] as? Double) ?? 0, url: url, date: j["published_at"] as? String))
         }
         return Source(url: gh, name: "GitHub-Releases", apps: apps)
     }

@@ -12,6 +12,8 @@ struct SourceApp: Codable, Identifiable {
     var version: String?
     var size: Double?
     var url: String?
+    var date: String?  // newest versionDate (ISO), when the source gives one
+    var versionDate: String?
     var id: String { bundle }
 }
 
@@ -30,6 +32,7 @@ struct SourcesView: View {
     @State private var data: SourcesResponse?
     @State private var query = ""
     @State private var chip = ""
+    @AppStorage("sourceSort") private var sort = "new"
     @State private var limit = 40
     @State private var newText = ""
     @State private var removing: String?
@@ -40,8 +43,14 @@ struct SourcesView: View {
 
     private var rows: [Row] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return (data?.sources ?? []).filter { chip.isEmpty || $0.url == chip }.flatMap { s in
+        let all = (data?.sources ?? []).filter { chip.isEmpty || $0.url == chip }.flatMap { s in
             s.apps.filter { q.isEmpty || "\($0.name) \($0.subtitle ?? "") \($0.dev ?? "")".lowercased().contains(q) }.map { Row(s: s, a: $0) }
+        }
+        if sort == "az" { return all.sorted { $0.a.name.localizedCompare($1.a.name) == .orderedAscending } }
+        // newest first by ISO versionDate; apps without a date go last
+        return all.sorted { x, y in
+            let a = x.a.date ?? x.a.versionDate ?? "", b = y.a.date ?? y.a.versionDate ?? ""
+            return a.isEmpty != b.isEmpty ? !a.isEmpty : a > b
         }
     }
 
@@ -63,6 +72,7 @@ struct SourcesView: View {
                     }
                 }
                 Section("Apps (\(rows.count))") {
+                    Picker("Sortierung", selection: $sort) { Text("Neueste").tag("new"); Text("A–Z").tag("az") }.pickerStyle(.segmented)
                     if loading && data == nil { ProgressView() }
                     let have = Set((model.state?.apps ?? []).compactMap(\.orig))
                     ForEach(rows.prefix(limit)) { row in
