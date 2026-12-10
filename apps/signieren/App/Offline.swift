@@ -399,11 +399,18 @@ final class LocalInstaller {
     private var listener: NWListener?
     private var background = UIBackgroundTaskIdentifier.invalid
     private var observer: NSObjectProtocol?
+    private var events = [String]()
+    private let lock = NSLock()
+
+    /// In-memory trace (no persistence): the last entries go into the error text when the self-test fails.
+    private func log(_ s: String) { lock.lock(); events.append(s); lock.unlock() }
+    private func trail() -> String { lock.lock(); defer { lock.unlock() }; return "Server: " + events.suffix(8).joined(" | ") }
     private let queue = DispatchQueue(label: "local-installer")
 
     /// Serves the IPA on 127.0.0.1 and opens the itms-services link. Throws a German message when that is not possible.
     func install(_ r: OfflineSigner.Result) async throws {
         stop()
+        lock.lock(); events = []; lock.unlock()
         guard let host = OfflineKit.load("tls_host"), let leaf = OfflineKit.tlsLeaf(), OfflineKit.tlsValid,
               let pem = OfflineKit.load("tls_cert"), let key = OfflineKit.load("tls_key").flatMap(OfflineTLS.secKey) else {
             throw OfflineError("Offline-Installieren ist nicht eingerichtet oder abgelaufen. Teile die IPA und öffne sie in Feather.")
@@ -419,14 +426,14 @@ final class LocalInstaller {
         sec_protocol_options_set_local_identity(tls.securityProtocolOptions, sec)
         // Loopback only (127.0.0.1): other devices on the Wi-Fi cannot reach it; the kit host resolves to 127.0.0.1, so the TLS host still works.
         let params = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
-        params.requiredInterfaceType = .loopback
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let l = try NWListener(using: params)
         listener = l
         let token = UUID().uuidString
         let port: UInt16 = try await withCheckedThrowingContinuation { cont in
             var done = false
-            l.stateUpdateHandler = { st in
+            l.stateUpdateHandler = { [weak self] st in
+                self?.log("Listener \(st)")
                 guard !done else { return }
                 switch st {
                 case .ready: done = true; cont.resume(returning: l.port?.rawValue ?? 0)
@@ -439,6 +446,7 @@ final class LocalInstaller {
         }
         await MainActor.run { keepAlive() }
         Task { try? await Task.sleep(for: .seconds(600)); if listener === l { stop() } }
+        log("bereit :\(port)")
         do { try await selfCheck(host: host, port: port, token: token) } catch { stop(); throw error }
         Crumb.set("Installer: itms-services öffnen")
         guard let url = URL(string: "itms-services://?action=download-manifest&url=https://\(host):\(port)/\(token)/manifest.plist") else { return }
@@ -493,12 +501,12 @@ final class LocalInstaller {
         do {
             let (_, resp) = try await URLSession(configuration: cfg).data(from: u)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            guard code == 200 else { throw OfflineError("Lokaler Installer-Selbsttest: HTTP \(code) statt 200. Die IPA kannst du teilen.") }
+            guard code == 200 else { throw OfflineError("Lokaler Installer-Selbsttest: HTTP \(code) statt 200. Die IPA kannst du teilen. \(trail())") }
         } catch let e as URLError {
             let tlsCodes: [URLError.Code] = [.secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected]
             throw OfflineError(tlsCodes.contains(e.code)
-                ? "Lokaler Installer-Selbsttest: TLS fehlgeschlagen (\(e.localizedDescription)). Kit unter Gerät aktualisieren; die IPA kannst du teilen."
-                : "Lokaler Installer-Selbsttest: Verbindung zu \(host) fehlgeschlagen (\(e.localizedDescription)). Die IPA kannst du teilen.")
+                ? "Lokaler Installer-Selbsttest: TLS fehlgeschlagen (\(e.localizedDescription)). Kit unter Gerät aktualisieren; die IPA kannst du teilen. \(trail())"
+                : "Lokaler Installer-Selbsttest: Verbindung zu \(host) fehlgeschlagen (\(e.localizedDescription)). Die IPA kannst du teilen. \(trail())")
         }
     }
 
@@ -515,16 +523,19 @@ final class LocalInstaller {
         guard case .hostPort(let h, _)? = e else { return false }
         switch h {
         case .ipv4(let a): return a.isLoopback
-        case .ipv6(let a): return a.isLoopback
+        case .ipv6(let a): return a.isLoopback || (a.isIPv4Mapped && a.asIPv4?.isLoopback == true)  // ::ffff:127.0.0.1
         default: return false
         }
     }
 
     private func serve(_ c: NWConnection, _ r: OfflineSigner.Result, host: String, port: UInt16, token: String) {
-        guard Self.isLoopback(c.endpoint) else { c.cancel(); return }
-        c.start(queue: queue)
-        c.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
+        log("conn \(c.endpoint)")
+        c.stateUpdateHandler = { [weak self] st in self?.log("conn \(st)") }
+        c.start(queue: queue)  // also for a rejected one: the client then gets a close instead of hanging
+        guard Self.isLoopback(c.endpoint) else { log("abgelehnt \(c.endpoint)"); c.cancel(); return }
+        c.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, err in
             let path = data.flatMap { String(data: $0, encoding: .utf8) }?.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+            self?.log("empfangen \(data?.count ?? 0) B \(path.isEmpty ? "ohne Pfad" : "Pfad ok")\(err.map { " Fehler \($0)" } ?? "")")
             switch path {
             case "/\(token)/manifest.plist":
                 let item: [String: Any] = [
@@ -532,9 +543,11 @@ final class LocalInstaller {
                     "metadata": ["bundle-identifier": r.bundle, "bundle-version": r.version, "kind": "software", "title": r.name],
                 ]
                 let plist = (try? PropertyListSerialization.data(fromPropertyList: ["items": [item]], format: .xml, options: 0)) ?? Data()
+                self?.log("Manifest gesendet")
                 Self.reply(c, 200, "text/xml", plist)
             case "/\(token)/app.ipa":
-                Self.reply(c, 200, "application/octet-stream", (try? Data(contentsOf: r.ipa, options: .mappedIfSafe)) ?? Data()) { self.stop() }  // one-time
+                self?.log("IPA gesendet")
+                Self.reply(c, 200, "application/octet-stream", (try? Data(contentsOf: r.ipa, options: .mappedIfSafe)) ?? Data()) { self?.stop() }  // one-time
             default:
                 Self.reply(c, 404, "text/plain", Data())
             }
