@@ -398,6 +398,7 @@ final class LocalInstaller {
 
     private var listener: NWListener?
     private var background = UIBackgroundTaskIdentifier.invalid
+    private var observer: NSObjectProtocol?
     private let queue = DispatchQueue(label: "local-installer")
 
     /// Serves the IPA on 127.0.0.1 and opens the itms-services link. Throws a German message when that is not possible.
@@ -436,10 +437,69 @@ final class LocalInstaller {
             l.newConnectionHandler = { [weak self] c in self?.serve(c, r, host: host, port: l.port?.rawValue ?? 0, token: token) }
             l.start(queue: queue)
         }
-        background = await MainActor.run { UIApplication.shared.beginBackgroundTask { [weak self] in self?.stop() } }
+        await MainActor.run { keepAlive() }
         Task { try? await Task.sleep(for: .seconds(600)); if listener === l { stop() } }
+        do { try await selfCheck(host: host, port: port, token: token) } catch { stop(); throw error }
+        Crumb.set("Installer: itms-services öffnen")
         guard let url = URL(string: "itms-services://?action=download-manifest&url=https://\(host):\(port)/\(token)/manifest.plist") else { return }
         await MainActor.run { UIApplication.shared.open(url) }
+    }
+
+    /// iOS suspends the app while the install prompt is up. A background task keeps the listener alive; when it runs out, ask for a new one
+    /// (and again when the app goes to the background) as long as the listener lives. The system can still refuse: then the share sheet is the way.
+    @MainActor private func keepAlive() {
+        let old = background
+        background = UIApplication.shared.beginBackgroundTask { [weak self] in
+            guard let self, self.listener != nil else { return }
+            Task { @MainActor in self.keepAlive() }
+        }
+        if old != .invalid { UIApplication.shared.endBackgroundTask(old) }
+        if observer == nil {
+            observer = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                if self?.listener != nil { self?.keepAlive() }
+            }
+        }
+    }
+
+    /// Before iOS is asked: the host must resolve to loopback (routers with DNS-rebind protection drop that answer) and the manifest must load over HTTPS.
+    private func selfCheck(host: String, port: UInt16, token: String) async throws {
+        Crumb.set("Installer: DNS-Auflösung")
+        let loop = await Task.detached { () -> Bool in
+            var res: UnsafeMutablePointer<addrinfo>?
+            var hints = addrinfo(); hints.ai_socktype = SOCK_STREAM
+            guard getaddrinfo(host, nil, &hints, &res) == 0 else { return false }
+            defer { freeaddrinfo(res) }
+            var p = res
+            while let a = p {
+                if a.pointee.ai_family == AF_INET {
+                    let ip = a.pointee.ai_addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+                    if ip == 0x7f00_0001 { return true }
+                } else if a.pointee.ai_family == AF_INET6 {
+                    let v6 = a.pointee.ai_addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
+                    if withUnsafeBytes(of: v6, { $0.dropLast().allSatisfy { $0 == 0 } && $0.last == 1 }) { return true }
+                }
+                p = a.pointee.ai_next
+            }
+            return false
+        }.value
+        guard loop else {
+            throw OfflineError("Dein Netzwerk blockiert \(host) (DNS-Rebind-Schutz im Router). Lösung: im Router eine Ausnahme für \(host) eintragen (FRITZ!Box: Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz), oder kurz mobile Daten nutzen. Die IPA kannst du teilen.")
+        }
+        Crumb.set("Installer: Selbsttest HTTPS")
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 5
+        cfg.connectionProxyDictionary = [:]
+        guard let u = URL(string: "https://\(host):\(port)/\(token)/manifest.plist") else { return }
+        do {
+            let (_, resp) = try await URLSession(configuration: cfg).data(from: u)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200 else { throw OfflineError("Lokaler Installer-Selbsttest: HTTP \(code) statt 200. Die IPA kannst du teilen.") }
+        } catch let e as URLError {
+            let tlsCodes: [URLError.Code] = [.secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected]
+            throw OfflineError(tlsCodes.contains(e.code)
+                ? "Lokaler Installer-Selbsttest: TLS fehlgeschlagen (\(e.localizedDescription)). Kit unter Gerät aktualisieren; die IPA kannst du teilen."
+                : "Lokaler Installer-Selbsttest: Verbindung zu \(host) fehlgeschlagen (\(e.localizedDescription)). Die IPA kannst du teilen.")
+        }
     }
 
     func stop() {
