@@ -14,6 +14,7 @@ struct SourceApp: Codable, Identifiable {
     var url: String?
     var date: String?  // newest versionDate (ISO), when the source gives one
     var versionDate: String?
+    var desc: String?
     var id: String { bundle }
 }
 
@@ -38,13 +39,14 @@ struct SourcesView: View {
     @State private var removing: String?
     @State private var busy: Set<String> = []
     @State private var loading = false
+    @State private var expanded = Set<String>()
 
     private struct Row: Identifiable { let s: Source; let a: SourceApp; var id: String { s.url + a.bundle } }
 
     private var computedRows: [Row] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         let all = (data?.sources ?? []).filter { chip.isEmpty || $0.url == chip }.flatMap { s in
-            s.apps.filter { q.isEmpty || "\($0.name) \($0.subtitle ?? "") \($0.dev ?? "")".lowercased().contains(q) }.map { Row(s: s, a: $0) }
+            s.apps.filter { q.isEmpty || "\($0.name) \($0.subtitle ?? "") \($0.dev ?? "") \($0.desc ?? "")".lowercased().contains(q) }.map { Row(s: s, a: $0) }
         }
         if sort == "az" { return all.sorted { $0.a.name.localizedCompare($1.a.name) == .orderedAscending } }
         // newest first by ISO versionDate; apps without a date go last
@@ -85,6 +87,10 @@ struct SourcesView: View {
                                 Text(a.name).font(.headline).lineLimit(1)
                                 Text(a.subtitle?.isEmpty == false ? a.subtitle! : (a.dev ?? "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 Text((a.version ?? "") + ((a.size ?? 0) > 0 ? " · \(Int((a.size ?? 0) / 1_048_576)) MB" : "")).font(.caption2).foregroundStyle(.secondary)
+                                if let d = a.desc, !d.isEmpty {
+                                    Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(expanded.contains(a.bundle) ? nil : 2)
+                                        .onTapGesture { if !expanded.insert(a.bundle).inserted { expanded.remove(a.bundle) } }
+                                }
                                 Text(a.bundle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                                 if !a.bundle.hasPrefix("gh:") { Text("→ " + OfflineSigner.preview(a.bundle, ppq: model.state?.status.ppq_default == true)).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                             }

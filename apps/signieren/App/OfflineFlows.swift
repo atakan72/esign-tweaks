@@ -173,7 +173,8 @@ enum OfflineSources {
             return SourceApp(name: a["name"] as? String ?? "?", bundle: b, dev: a["developerName"] as? String ?? "", subtitle: a["subtitle"] as? String ?? "",
                              icon: a["iconURL"] as? String ?? "", version: (v["version"] as? String) ?? (a["version"] as? String) ?? "",
                              size: (v["size"] as? Double) ?? (a["size"] as? Double) ?? 0, url: url,
-                             date: (v["date"] as? String) ?? (v["versionDate"] as? String) ?? (a["versionDate"] as? String))
+                             date: (v["date"] as? String) ?? (v["versionDate"] as? String) ?? (a["versionDate"] as? String),
+                             desc: (a["localizedDescription"] as? String).map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(3000)) })
         }
     }
 
