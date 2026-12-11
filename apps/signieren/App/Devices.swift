@@ -136,7 +136,7 @@ struct AddDeviceSheet: View {
                 dismiss()
                 await model.settle()
                 done()
-            } catch { error = "Server nicht erreichbar. Ist Tailscale an?" }
+            } catch { self.error = "Server nicht erreichbar. Ist Tailscale an?" }
         }
     }
 }
