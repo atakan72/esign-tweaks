@@ -92,8 +92,6 @@ struct SourcesView: View {
                                     Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(expanded.contains(a.bundle) ? nil : 2)
                                         .onTapGesture { if !expanded.insert(a.bundle).inserted { expanded.remove(a.bundle) } }
                                 }
-                                Text(a.bundle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                                if !a.bundle.hasPrefix("gh:") { Text("→ " + OfflineSigner.preview(a.bundle, ppq: model.state?.status.ppq_default == true)).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                             }
                             Spacer()
                             VStack(spacing: 4) {
