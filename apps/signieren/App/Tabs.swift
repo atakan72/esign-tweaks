@@ -93,12 +93,24 @@ struct SourcesView: View {
                                 Text("Geladen").font(.caption).foregroundStyle(.secondary)
                             } else {
                                 Button(busy.contains(a.bundle) ? "…" : "Laden") { install(s, a) }
-                                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(busy.contains(a.bundle))
+                                    .buttonStyle(.borderedProminent).controlSize(.regular).disabled(busy.contains(a.bundle))
+                                    .accessibilityLabel("\(a.name) laden")
                             }
                         }
+                        .swipeActions(edge: .leading) {
+                            if !have.contains(a.bundle) && !busy.contains(a.bundle) { Button("Laden") { install(s, a) }.tint(.blue) }
+                        }
+                        .contextMenu {
+                            if !have.contains(a.bundle) && !busy.contains(a.bundle) { Button("Laden", systemImage: "arrow.down.circle") { install(s, a) } }
+                            Button("Bundle-ID kopieren", systemImage: "doc.on.doc") { UIPasteboard.general.string = a.bundle }
+                            if let u = a.url { Button("Download-Link kopieren", systemImage: "link") { UIPasteboard.general.string = u } }
+                        }
+                        .onAppear { if row.id == rows.prefix(limit).last?.id && rows.count > limit { limit += 40 } }  // loads more while scrolling
                     }
-                    if rows.count > limit { Button("Mehr anzeigen") { limit += 40 } }
-                    if data != nil && rows.isEmpty { Text("Nichts gefunden.").foregroundStyle(.secondary) }
+                    if data != nil && rows.isEmpty {
+                        if query.isEmpty { Text("Keine Apps in den Quellen – unten eine Quelle hinzufügen.").foregroundStyle(.secondary) }
+                        else { ContentUnavailableView.search(text: query) }
+                    }
                 }
                 Section("Quellen verwalten") {
                     TextField("https://… (eine oder mehrere Quellen, je Zeile eine)", text: $newText, axis: .vertical)
@@ -172,6 +184,18 @@ struct UploadView: View {
     @State private var link = ""
     @State private var repo = ""
 
+    private func loadLink() {
+        let u = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !u.isEmpty else { return }
+        Task { await model.fetchLink(u); link = "" }
+    }
+
+    private func build() {
+        let u = repo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !u.isEmpty else { return }
+        Task { if await model.perform("/api/build", ["repo": u]) != nil { repo = "" } }
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -187,21 +211,18 @@ struct UploadView: View {
                 } footer: { Text("Wird signiert und landet in „Apps“.") }
                 Section {
                     TextField("https://…/App.ipa", text: $link).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                        .submitLabel(.go).onSubmit(loadLink)
                     PasteRow(text: $link)
-                    Button("Laden") {
-                        let u = link.trimmingCharacters(in: .whitespacesAndNewlines)
-                        Task { await model.fetchLink(u); link = "" }
-                    }.disabled(link.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Laden") { loadLink() }.disabled(link.trimmingCharacters(in: .whitespaces).isEmpty)
                 } header: { Text("Oder per Link") } footer: { Text("Der Server lädt die Datei selbst, das spart das Hochladen vom Handy.") }
                 Section {
                     TextField("https://github.com/…/…", text: $repo).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                    Button("Bauen") {
-                        let u = repo.trimmingCharacters(in: .whitespacesAndNewlines)
-                        Task { if await model.perform("/api/build", ["repo": u]) != nil { repo = "" } }
-                    }.disabled(repo.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .submitLabel(.go).onSubmit(build)
+                    Button("Bauen") { build() }.disabled(repo.trimmingCharacters(in: .whitespaces).isEmpty)
                 } header: { Text("Aus Quellcode bauen") } footer: { Text("GitHub baut die App (10–40 Min.), danach landet sie in „Apps“. Klappt bei normalen Xcode-Projekten.") }
             }
             .navigationTitle("Hochladen")
+            .scrollDismissesKeyboard(.interactively)
             .toolbar { JobsButton(m: model) }
             .fileImporter(isPresented: $pick, allowedContentTypes: [.data]) { r in
                 if case .success(let u) = r { Task { await model.upload(u) } }
@@ -242,6 +263,7 @@ struct DeviceView: View {
                         Text(u.isEmpty ? "Noch kein Gerät ausgelesen." : u.joined(separator: "\n")).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                DevicesSection(model: model, tick: tick)
                 ServerSections(tick: tick)
                 if let s = model.state?.status {
                     Section {

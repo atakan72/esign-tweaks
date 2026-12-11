@@ -148,9 +148,13 @@ struct OfflineBanner: View {
                     if UIApplication.shared.canOpenURL(tailscale) {
                         Button("Tailscale öffnen") { UIApplication.shared.open(tailscale) }.buttonStyle(.borderless)
                     }
+                    Button("Erneut versuchen", systemImage: "arrow.clockwise") { Task { await model.load() } }.buttonStyle(.borderless)
                 }
             } else {
-                Text(e).foregroundStyle(.red)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(e).foregroundStyle(.red)
+                    Button("Erneut versuchen", systemImage: "arrow.clockwise") { Task { await model.load() } }.buttonStyle(.borderless)
+                }
             }
         }
     }

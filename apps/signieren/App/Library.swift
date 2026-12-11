@@ -54,6 +54,11 @@ extension Model {
         finished(failed: f != nil)
     }
 
+    /// Neu signieren: the options call with the app's current values re-signs it.
+    func resign(_ a: AppItem) async {
+        await perform("/api/apps/\(a.id)/options", OptionsBody(from: a, name: a.opts?.name ?? ""))
+    }
+
     func finished(failed: Bool) { self.failed = failed; done += 1 }
 }
 

@@ -238,7 +238,7 @@ struct JobsButton: View {
 
     var body: some View {
         Button { show = true } label: {
-            if m.jobs.isEmpty { Image(systemName: "list.bullet.rectangle") }
+            if m.jobs.isEmpty { Label("Aufträge und Verlauf", systemImage: "list.bullet.rectangle").labelStyle(.iconOnly) }
             else { HStack(spacing: 3) { ProgressView().controlSize(.small); Text("\(m.jobs.count)").font(.caption2.bold()) } }
         }
         .sheet(isPresented: $show) {
@@ -257,6 +257,7 @@ struct AppsTab: View {
     @State private var query = ""
     @State private var renaming: AppItem?
     @State private var removing: AppItem?
+    @State private var deleting: AppItem?
 
     private var apps: [AppItem] {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -285,13 +286,35 @@ struct AppsTab: View {
                 }
                 Section {
                     Picker("Sortierung", selection: $sort) { Text("Neueste").tag("new"); Text("Aktualisiert").tag("upd"); Text("A–Z").tag("az") }.pickerStyle(.segmented)
+                    if apps.isEmpty && m.state != nil {
+                        if query.isEmpty {
+                            ContentUnavailableView {
+                                Label("Noch keine Apps", systemImage: "square.grid.2x2")
+                            } description: { Text("Lade eine App aus den Quellen oder eine IPA von deinem Gerät.") } actions: {
+                                Button("Zu den Quellen") { m.tab = "quellen" }.buttonStyle(.borderedProminent)
+                            }
+                        } else { ContentUnavailableView.search(text: query) }
+                    }
                     ForEach(apps) { a in
                         Group { if a.local == true { row(a) } else { NavigationLink(value: a.id) { row(a) } } }
-                            .swipeActions {
+                            .swipeActions(edge: .trailing) {
                                 if a.local == true { Button("Entfernen", role: .destructive) { removing = a } }
+                                else { Button("Löschen", role: .destructive) { deleting = a } }
                                 if a.resignable == true { Button("Umbenennen") { startRename(a) }.tint(.orange) }
                             }
-                            .contextMenu { if a.resignable == true { Button("Umbenennen", systemImage: "pencil") { startRename(a) } } }
+                            .swipeActions(edge: .leading) {
+                                Button(a.update ? "Aktualisieren" : "Installieren") { Task { await m.install(a) } }.tint(.blue)
+                                if a.local != true { Button("Neu signieren") { Task { await m.resign(a) } }.tint(.indigo) }
+                            }
+                            .contextMenu {
+                                Button(a.update ? "Aktualisieren" : "Installieren", systemImage: "arrow.down.circle") { Task { await m.install(a) } }
+                                if a.local != true { Button("Neu signieren", systemImage: "signature") { Task { await m.resign(a) } } }
+                                if a.resignable == true { Button("Umbenennen", systemImage: "pencil") { startRename(a) } }
+                                if a.local != true { Button("Duplizieren", systemImage: "plus.square.on.square") { Task { await m.perform("/api/apps/\(a.id)/duplicate", [String: String]()) } } }
+                                Button("Bundle-ID kopieren", systemImage: "doc.on.doc") { UIPasteboard.general.string = a.device_bundle ?? a.bundle ?? "" }
+                                if a.local == true { Button("Entfernen", systemImage: "trash", role: .destructive) { removing = a } }
+                                else { Button("Löschen", systemImage: "trash", role: .destructive) { deleting = a } }
+                            }
                     }
                 } header: { Text("Apps (\(apps.count))") } footer: {
                     Text("Bibliothek: \(bytes((m.state?.apps ?? []).reduce(0) { $0 + ($1.size ?? 0) }))")
@@ -313,11 +336,16 @@ struct AppsTab: View {
             .confirmationDialog("Lokale App entfernen?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
                 Button("Entfernen", role: .destructive) { if let a = removing { Offline.removeLocal(a, m) } }
             } message: { Text("Der Eintrag und das gemerkte Original werden gelöscht. Die App auf dem Home-Bildschirm bleibt.") }
+            .confirmationDialog("„\(deleting?.title ?? "")“ löschen?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+                Button("Löschen", role: .destructive) {
+                    if let a = deleting { Task { await m.perform("/api/apps/\(a.id)", [String: String](), method: "DELETE") } }
+                }
+            } message: { Text("Die App wird aus der Bibliothek entfernt. Auf dem Home-Bildschirm bleibt sie bis zum Ablauf des Profils.") }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     JobsButton(m: m)
-                    Button { Task { await m.run("/api/updates") } } label: { Image(systemName: "arrow.triangle.2.circlepath") }
-                    Button { confirmResign = true } label: { Image(systemName: "signature") }
+                    Button { Task { await m.run("/api/updates") } } label: { Label("Nach Updates suchen", systemImage: "arrow.triangle.2.circlepath").labelStyle(.iconOnly) }
+                    Button { confirmResign = true } label: { Label("Alle Apps neu signieren", systemImage: "signature").labelStyle(.iconOnly) }
                 }
             }
             .refreshable { await m.load() }
@@ -340,8 +368,10 @@ struct AppsTab: View {
                 Text(a.device_bundle ?? a.bundle ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Button("Installieren") { Task { await m.install(a) } }
-                .buttonStyle(.borderedProminent).controlSize(.small)
+            Button(a.update ? "Aktualisieren" : "Installieren") { Task { await m.install(a) } }
+                .buttonStyle(.borderedProminent).controlSize(.regular)
+                .disabled(m.uploadText != nil)  // an action is running
+                .accessibilityLabel("\(a.title) \(a.update ? "aktualisieren" : "installieren")")
         }
     }
 }
@@ -375,6 +405,10 @@ struct AppDetail: View {
         List {
             if let error { Text(error).foregroundStyle(.red) }
             Section {
+                Button(app.update ? "Aktualisieren" : "Installieren") { Task { await model.install(app) } }
+                NavigationLink("Netzwerk-Log") { NetlogView(app: app) }
+            }
+            Section {
                 if app.resignable == true { TextField("Name", text: $name, prompt: Text(app.title)) }
                 let bundle = app.device_bundle ?? app.bundle ?? "–"
                 HStack {
@@ -388,10 +422,6 @@ struct AppDetail: View {
                 }
             } header: { Text("Name auf dem Home-Bildschirm") } footer: { Text("Darunter die Bundle-ID auf dem Gerät. „Speichern & neu signieren“ unten übernimmt den Namen ebenfalls.") }
             BundleRenameSection(app: app, name: name, on: $bundleOn)
-            Section {
-                Button("Installieren") { Task { await model.install(app) } }
-                NavigationLink("Netzwerk-Log") { NetlogView(app: app) }
-            }
             AppExtras(app: app, model: model)
             OptionsSections(app: app, model: model, name: $name, renameBundle: $bundleOn)
             if let p = privacy {
@@ -518,6 +548,7 @@ struct RenameSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var bundleOn: Bool
+    @FocusState private var focus: Bool
 
     init(app: AppItem, m: Model) {
         self.app = app
@@ -529,7 +560,9 @@ struct RenameSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Name auf dem Home-Bildschirm") { TextField("Name", text: $name) }
+                Section("Name auf dem Home-Bildschirm") {
+                    TextField("Name", text: $name).focused($focus).submitLabel(.done).onSubmit(save)
+                }
                 BundleRenameSection(app: app, name: name, on: $bundleOn)
             }
             .navigationTitle("Umbenennen")
@@ -537,14 +570,17 @@ struct RenameSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Speichern") {
-                        let n = name, on = bundleOn
-                        dismiss()
-                        Task { await m.rename(app, n, renameBundle: on) }
-                    }
+                    Button("Speichern", action: save)
                 }
             }
+            .task { focus = true }
         }
         .presentationDetents([.medium])
+    }
+
+    private func save() {
+        let n = name, on = bundleOn
+        dismiss()
+        Task { await m.rename(app, n, renameBundle: on) }
     }
 }
