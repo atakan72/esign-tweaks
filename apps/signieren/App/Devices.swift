@@ -33,6 +33,8 @@ struct DevicesSection: View {
     @State private var cached = false
     @State private var removing: DeviceEntry?
     @State private var adding = false
+    @State private var renaming: DeviceEntry?
+    @State private var newName = ""
     private static let cacheFile = URL.cachesDirectory.appending(path: "devices.json")
 
     var body: some View {
@@ -64,14 +66,29 @@ struct DevicesSection: View {
         .confirmationDialog("„\(removing?.name ?? "")“ entfernen?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
             Button("Entfernen", role: .destructive) { if let d = removing { Task { await toggle(d, false) } } }
         } message: { Text("Der Platz bei Apple bleibt bis zur jährlichen Verlängerung belegt.") }
+        .alert("Gerät umbenennen", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $newName)
+            Button("Speichern") { if let d = renaming { Task { await rename(d, newName) } } }
+            Button("Abbrechen", role: .cancel) {}
+        } message: { Text("Der Name wird bei Apple geändert.") }
         .sheet(isPresented: $adding) { AddDeviceSheet(model: model) { Task { await load() } } }
     }
 
     @ViewBuilder private func actions(_ d: DeviceEntry) -> some View {
         if !model.offline && !cached {
+            Button("Umbenennen") { newName = d.name; renaming = d }.tint(.orange)
             if d.on { Button("Entfernen", role: .destructive) { removing = d } }
             else { Button("Aktivieren") { Task { await toggle(d, true) } }.tint(.green) }
         }
+    }
+
+    private func rename(_ d: DeviceEntry, _ name: String) async {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty else { return }
+        if let (code, data) = try? await Server.postJSON("/api/devices/\(d.id)", ["name": n]) {
+            if let e = Server.failure(code, data) { model.msg = e }
+        } else { model.msg = "Server nicht erreichbar. Ist Tailscale an?" }
+        await load()
     }
 
     private func toggle(_ d: DeviceEntry, _ on: Bool) async {

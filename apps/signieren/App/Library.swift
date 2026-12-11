@@ -105,6 +105,8 @@ struct OptionsSections: View {
     @State private var pickTweak = false
     @State private var link: SharedLink?
     @State private var confirmDelete = false
+    @State private var askShare = false
+    @State private var shareFor = ""
 
     init(app: AppItem, model: Model, name: Binding<String>, renameBundle: Binding<Bool>) {
         self.app = app
@@ -195,7 +197,12 @@ struct OptionsSections: View {
                 if let p = app.prev, !p.isEmpty {
                     Button("Zurück zu \(p)") { Task { await model.perform(path + "/rollback", [String: String]()) } }
                 }
-                Button("Teilen-Link") { Task { await share() } }
+                Button("Teilen-Link") { shareFor = ""; askShare = true }
+                    .alert("Für wen?", isPresented: $askShare) {
+                        TextField("leer = Modellname", text: $shareFor)
+                        Button("Teilen") { Task { await share(shareFor) } }
+                        Button("Abbrechen", role: .cancel) {}
+                    } message: { Text("Der Name wird bei Apple als Gerätename eingetragen, wenn der Link ein iPhone anmeldet.") }
                     .sheet(item: $link) { l in
                         NavigationStack {
                             List {
@@ -245,10 +252,11 @@ struct OptionsSections: View {
         } catch { model.msg = "Server nicht erreichbar. Ist Tailscale an?" }
     }
 
-    private func share() async {
+    private func share(_ name: String) async {
         struct R: Decodable { var url: String }
+        let n = String(name.trimmingCharacters(in: .whitespaces).prefix(40))
         do {
-            let (code, d) = try await Server.send("POST", path + "/share", body: Data("{}".utf8))
+            let (code, d) = try await Server.send("POST", path + "/share", body: n.isEmpty ? Data("{}".utf8) : JSONEncoder().encode(["name": n]))
             if let e = Server.failure(code, d) { model.msg = e; return }
             if let r = try? JSONDecoder().decode(R.self, from: d), let u = URL(string: r.url) { link = SharedLink(url: u) }
         } catch { model.msg = "Server nicht erreichbar. Ist Tailscale an?" }
