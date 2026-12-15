@@ -209,6 +209,7 @@ struct ContentView: View {
             UploadView(model: m).tabItem { Label("Hochladen", systemImage: "plus.circle") }.tag("hochladen")
             DeviceView(model: m).tabItem { Label("Gerät", systemImage: "iphone") }.tag("geraet")
         }
+        .onChange(of: m.tab) { hideKeyboard() }
         .alert("Hinweis", isPresented: Binding(get: { m.msg != nil }, set: { if !$0 { m.msg = nil } })) {
             Button("OK") {}
         } message: { Text(m.msg ?? "") }
@@ -325,6 +326,7 @@ struct AppsTab: View {
                 }
             }
             .navigationTitle("Apps")
+            .keyboardDone()
             .searchable(text: $query, prompt: "Apps suchen")
             .navigationDestination(for: String.self) { id in
                 if let a = m.state?.apps.first(where: { $0.id == id }) { AppDetail(app: a, model: m) }
@@ -454,6 +456,7 @@ struct AppDetail: View {
             }
         }
         .navigationTitle(app.title)
+        .keyboardDone()
         .task { await reload() }
         .refreshable { await reload(); await model.load() }
         .alert(asking?.param ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
@@ -566,6 +569,7 @@ struct RenameSheet: View {
                 BundleRenameSection(app: app, name: name, on: $bundleOn)
             }
             .navigationTitle("Umbenennen")
+            .keyboardDone()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
@@ -579,6 +583,7 @@ struct RenameSheet: View {
     }
 
     private func save() {
+        hideKeyboard()
         let n = name, on = bundleOn
         dismiss()
         Task { await m.rename(app, n, renameBundle: on) }

@@ -3,6 +3,16 @@ import UniformTypeIdentifiers
 
 // MARK: Quellen
 
+func hideKeyboard() { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+
+extension View {
+    /// Keyboard never traps the user: "Fertig" above the keys, drag to dismiss.
+    func keyboardDone() -> some View {
+        scrollDismissesKeyboard(.interactively)
+            .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Fertig") { hideKeyboard() } } }
+    }
+}
+
 struct SourceApp: Codable, Identifiable {
     var name: String
     var bundle: String
@@ -137,6 +147,7 @@ struct SourcesView: View {
                 }
             }
             .navigationTitle("Quellen")
+            .keyboardDone()
             .toolbar { JobsButton(m: model) }
             .searchable(text: $query, prompt: "Apps suchen")
             .onChange(of: query) { limit = 40 }
@@ -174,6 +185,7 @@ struct SourcesView: View {
     }
 
     private func add() async {
+        hideKeyboard()
         let text = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let r = try await Server.addSources(text)
@@ -193,12 +205,14 @@ struct UploadView: View {
     @State private var repo = ""
 
     private func loadLink() {
+        hideKeyboard()
         let u = link.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !u.isEmpty else { return }
         Task { await model.fetchLink(u); link = "" }
     }
 
     private func build() {
+        hideKeyboard()
         let u = repo.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !u.isEmpty else { return }
         Task { if await model.perform("/api/build", ["repo": u]) != nil { repo = "" } }
@@ -230,7 +244,7 @@ struct UploadView: View {
                 } header: { Text("Aus Quellcode bauen") } footer: { Text("GitHub baut die App (10–40 Min.), danach landet sie in „Apps“. Klappt bei normalen Xcode-Projekten.") }
             }
             .navigationTitle("Hochladen")
-            .scrollDismissesKeyboard(.interactively)
+            .keyboardDone()
             .toolbar { JobsButton(m: model) }
             .fileImporter(isPresented: $pick, allowedContentTypes: [.data]) { r in
                 if case .success(let u) = r { Task { await model.upload(u) } }
@@ -301,6 +315,7 @@ struct DeviceView: View {
                 }
             }
             .navigationTitle("Gerät")
+            .keyboardDone()
             .navigationDestination(for: Route.self) { r in
                 switch r {
                 case .defaults: DefaultsView()

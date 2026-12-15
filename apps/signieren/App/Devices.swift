@@ -130,6 +130,7 @@ struct AddDeviceSheet: View {
                 }
             }
             .navigationTitle("Gerät hinzufügen")
+            .keyboardDone()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
@@ -141,6 +142,7 @@ struct AddDeviceSheet: View {
     }
 
     private func add() {
+        hideKeyboard()
         let u = udid.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !u.isEmpty, !busy else { return }
         busy = true
