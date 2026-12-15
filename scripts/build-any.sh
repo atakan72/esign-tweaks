@@ -2,10 +2,11 @@
 # build-any.sh <https://github.com/owner/repo>: find project + app scheme of the default branch, then build-app.sh -> out/any.ipa
 set -euo pipefail
 url=$1
-[[ "$url" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "bad repo url"; exit 1; }
+[[ "$url" =~ ^(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/tree/([A-Za-z0-9_./-]+))?$ ]] || { echo "bad repo url"; exit 1; }
+url=${BASH_REMATCH[1]} ref=${BASH_REMATCH[3]}  # optional /tree/<tag or branch>
 root=$(cd "$(dirname "$0")/.." && pwd)
 probe="$root/build/probe"
-git clone -q --depth 1 "$url" "$probe"
+git clone -q --depth 1 ${ref:+--branch "$ref"} "$url" "$probe"
 cd "$probe"
 sha=$(git rev-parse HEAD)
 bash "$root/scripts/prepare-project.sh"
