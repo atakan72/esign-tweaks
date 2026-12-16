@@ -136,6 +136,15 @@ final class Model: ObservableObject {
         }
     }
 
+    /// The server clears `update` when iOS fetches the IPA, a few seconds after the user confirms: re-read quietly (no error, no spinner).
+    func recheckUpdates() async {
+        for s in [3.0, 5.0, 12.0] {  // 3 s, 8 s, 20 s after the start
+            guard !offline, state?.apps.contains(where: \.update) == true else { return }
+            guard (try? await Task.sleep(nanoseconds: UInt64(s * 1e9))) != nil, !Task.isCancelled else { return }
+            if let st = try? await Extras.fetchState() { state = st; await Extras.afterLoad(st.apps) }
+        }
+    }
+
     @Published var uploadText: String?
     @Published var progress: Double?
     @Published var msg: String?  // errors from the server, shown as an alert
@@ -199,6 +208,7 @@ struct ContentView: View {
     @StateObject private var m = Model()
     @State private var pickReq: PickRequest?
     @State private var showPick = false
+    @State private var recheck: Task<Void, Never>?
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -226,8 +236,12 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: Offline.updateNotification)) { _ in Task { await m.runPendingUpdate() } }
         .task { await m.load(); await m.runPendingUpdate() }
         .onChange(of: phase) { _, p in
+            recheck?.cancel()
             guard p == .active else { return }
-            Task { await m.load(); if !m.offline { await SignierenApp.endStaleActivities(running: !m.jobs.isEmpty) } }  // one fetch for the list and the activities
+            recheck = Task {
+                await m.load(); if !m.offline { await SignierenApp.endStaleActivities(running: !m.jobs.isEmpty) }  // one fetch for the list and the activities
+                await m.recheckUpdates()
+            }
         }
     }
 }

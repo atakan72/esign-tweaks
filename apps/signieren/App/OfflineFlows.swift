@@ -567,7 +567,6 @@ extension Model {
         if a.local == true { await Offline.installLocal(a, self); return }
         guard await Server.reachable() else { await Offline.installLibrary(a.id, self); return }
         if let u = URL(string: a.install) { await UIApplication.shared.open(u); Installed.mark(a.id, a.version) }
-        if a.update { _ = try? await Server.post("/api/apps/\(a.id)/seen"); await load() }
     }
 
     func installSource(_ s: Source, _ a: SourceApp) async {
